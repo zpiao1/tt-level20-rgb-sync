@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::leds::{REPORT_INDEXES, all_indexes, reports_touching};
+use crate::leds::REPORT_INDEXES;
 use crate::render::Frame;
 
 const VID: u16 = 0x264A;
@@ -31,37 +31,38 @@ pub trait Transport {
     fn send(&mut self, report: &[u8; 65]) -> Result<(), String>;
 }
 
-pub struct Hid {
-    dev: hidapi::HidDevice,
-    _api: hidapi::HidApi, // kept alive for the device's lifetime
-}
+pub struct Hid(hidapi::HidDevice);
 
 impl Hid {
-    pub fn open() -> Result<Self, String> {
-        let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
+    /// `api` is reused across reconnects: refreshing its device list is much
+    /// cheaper than building a new HidApi, which rescans everything.
+    pub fn open(api: &mut hidapi::HidApi) -> Result<Self, String> {
+        api.refresh_devices().map_err(|e| e.to_string())?;
         let info = api
             .device_list()
             .find(|d| d.vendor_id() == VID && d.product_id() == PID && d.interface_number() == 1 && d.usage_page() == 0xFF00)
             .ok_or(format!("no vendor interface for {VID:04X}:{PID:04X}"))?;
-        let dev = info.open_device(&api).map_err(|e| e.to_string())?;
-        // Drop any acks still queued from an earlier session: each send
-        // waits for *its* ack, and a stale one would satisfy it early.
-        let mut stale = [0u8; 65];
-        while dev.read_timeout(&mut stale, 0).map_err(|e| e.to_string())? > 0 {}
-        Ok(Self { dev, _api: api })
+        Ok(Self(info.open_device(api).map_err(|e| e.to_string())?))
     }
 }
 
-/// The keyboard acks every report, typically within 1 ms (3 ms worst seen).
-/// Waiting for it paces writes to what the device has actually processed; a
-/// missing ack only costs this timeout, as in the SignalRGB plugin.
+/// After each report: pause, then wait for the device's ack - exactly the
+/// SignalRGB plugin's sequence. The keyboard acks within ~1 ms (3 ms worst
+/// seen), but the pause is not redundant: without it (2026-10-10) the
+/// firmware hung after ~5 minutes of normal use - writes timed out until the
+/// USB device was reset. Keep both.
+const SETTLE_AFTER_WRITE: Duration = Duration::from_millis(2);
 const ACK_TIMEOUT_MS: i32 = 30;
 
 impl Transport for Hid {
     fn send(&mut self, report: &[u8; 65]) -> Result<(), String> {
-        self.dev.write(report).map_err(|e| e.to_string())?;
-        let mut ack = [0u8; 65];
-        self.dev.read_timeout(&mut ack, ACK_TIMEOUT_MS).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 65];
+        // Drop any ack still queued - one that missed its timeout, or one
+        // from an earlier session - so the wait below matches *this* report.
+        while self.0.read_timeout(&mut buf, 0).map_err(|e| e.to_string())? > 0 {}
+        self.0.write(report).map_err(|e| e.to_string())?;
+        std::thread::sleep(SETTLE_AFTER_WRITE);
+        self.0.read_timeout(&mut buf, ACK_TIMEOUT_MS).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -71,12 +72,11 @@ pub struct Level20<T: Transport> {
     /// Shadow copy of every LED, so a partial update can rebuild the
     /// untouched LEDs that share a report with the ones being changed.
     state: Frame,
-    all: Vec<u8>,
 }
 
 impl<T: Transport> Level20<T> {
     pub fn new(transport: T) -> Self {
-        Self { transport, state: [[0; 3]; 256], all: all_indexes() }
+        Self { transport, state: [[0; 3]; 256] }
     }
 
     fn send_payload(&mut self, payload: &[u8; 64]) -> Result<(), String> {
@@ -86,6 +86,8 @@ impl<T: Transport> Level20<T> {
     }
 
     pub fn enter_software_mode(&mut self) -> Result<(), String> {
+        // The 30 ms pauses are part of the captured handshake, not pacing, so
+        // they stay on top of the per-report ack waits.
         for (cmd, pause_ms) in SOFTWARE_MODE_SEQUENCE {
             let mut payload = [0u8; 64];
             payload[..cmd.len()].copy_from_slice(cmd);
@@ -109,16 +111,17 @@ impl<T: Transport> Level20<T> {
 
     /// Update LEDs. Only reports containing an LED whose colour actually
     /// changed are resent, so callers can always pass a whole frame.
-    pub fn set_leds(&mut self, frame: &Frame) -> Result<usize, String> {
-        let changed: Vec<u8> = self.all.iter().copied().filter(|&i| self.state[usize::from(i)] != frame[usize::from(i)]).collect();
-        for &i in &self.all {
+    pub fn set_leds(&mut self, frame: &Frame) -> Result<(), String> {
+        // Decide against the old state first: reports 9 and 10 share LEDs, so
+        // updating row by row would hide a shared change from report 10.
+        let touched = REPORT_INDEXES.map(|row| row.iter().any(|&i| self.state[usize::from(i)] != frame[usize::from(i)]));
+        for &i in REPORT_INDEXES.as_flattened() {
             self.state[usize::from(i)] = frame[usize::from(i)];
         }
-        let reports = reports_touching(&changed);
-        for &n in &reports {
+        for n in (0..touched.len()).filter(|&n| touched[n]) {
             self.send_report(n)?;
         }
-        Ok(reports.len())
+        Ok(())
     }
 
     #[cfg(test)]

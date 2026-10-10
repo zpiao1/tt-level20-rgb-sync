@@ -21,7 +21,7 @@ pub const REPORT_INDEXES: [[u8; 15]; 11] = [
 ];
 
 /// Everything at/above this index is decorative rather than a key.
-pub const DECOR_FLOOR: u8 = 0x82;
+const DECOR_FLOOR: u8 = 0x82;
 
 pub const CENTER_STRIP: [u8; 11] = [0x86, 0x87, 0x85, 0x84, 0x83, 0x82, 0x8F, 0x8E, 0x8D, 0x8C, 0x8B];
 pub const OUTER_LEFT: [u8; 7] = [0xA3, 0xA2, 0xA1, 0xA0, 0xAF, 0xAE, 0xAD];
@@ -38,23 +38,15 @@ pub fn all_indexes() -> Vec<u8> {
     all
 }
 
-pub fn keys() -> Vec<u8> {
-    all_indexes().into_iter().filter(|&i| i < DECOR_FLOOR).collect()
-}
-
-pub fn decorative() -> Vec<u8> {
-    all_indexes().into_iter().filter(|&i| i >= DECOR_FLOOR).collect()
+/// (keys, decorative LEDs).
+pub fn zones() -> (Vec<u8>, Vec<u8>) {
+    all_indexes().into_iter().partition(|&i| i < DECOR_FLOOR)
 }
 
 /// Default target for the reactive pulse: the whole outer frame, not the keys.
 /// The rest of the U-frame (bottom edge + right vertical) is derived by
 /// subtraction - the plugin documents its extent but not an unambiguous order.
 pub fn outer_frame() -> Vec<u8> {
-    let rest = decorative().into_iter().filter(|i| !CENTER_STRIP.contains(i) && !OUTER_LEFT.contains(i) && !LOGOS.contains(i));
+    let rest = zones().1.into_iter().filter(|i| !CENTER_STRIP.contains(i) && !OUTER_LEFT.contains(i) && !LOGOS.contains(i));
     OUTER_LEFT.iter().copied().chain(rest).collect()
-}
-
-/// Which report numbers must be resent to update these indexes.
-pub fn reports_touching(indexes: &[u8]) -> Vec<usize> {
-    (0..REPORT_INDEXES.len()).filter(|&n| REPORT_INDEXES[n].iter().any(|i| indexes.contains(i))).collect()
 }

@@ -9,21 +9,16 @@
 //! render.rs.
 //!
 //! The arithmetic mirrors the original Python (colorsys, round-half-even,
-//! Python's float %), so the same input gives the same LED bytes; the
-//! fixture test in tests/ holds it to that.
+//! floored float %), so the same input gives the same LED bytes; src/parity.rs
+//! holds it to the fixtures recorded from the Python version.
 
 use std::f64::consts::PI;
+use std::time::{Duration, Instant};
 
 pub type Rgb = [u8; 3];
 
 const MIN_SATURATION: f64 = 0.45; // below this LEDs look washed out / whitish
 const MIN_VALUE: f64 = 0.55; // below this LEDs look dim and muddy
-
-/// Python's float `%`: the result takes the sign of the divisor.
-fn py_mod(x: f64, m: f64) -> f64 {
-    let r = x % m;
-    if r != 0.0 && (r < 0.0) != (m < 0.0) { r + m } else if r == 0.0 { 0.0f64.copysign(m) } else { r }
-}
 
 /// Python's round() to an int: half to even.
 fn round_channel(x: f64) -> u8 {
@@ -31,7 +26,7 @@ fn round_channel(x: f64) -> u8 {
 }
 
 /// (r, g, b) in 0-255 -> (h, s, v) in 0-1, as colorsys.rgb_to_hsv.
-pub fn to_hsv(rgb: Rgb) -> (f64, f64, f64) {
+fn to_hsv(rgb: Rgb) -> (f64, f64, f64) {
     let [r, g, b] = rgb.map(|c| f64::from(c) / 255.0);
     let maxc = r.max(g).max(b);
     let minc = r.min(g).min(b);
@@ -49,7 +44,7 @@ pub fn to_hsv(rgb: Rgb) -> (f64, f64, f64) {
     } else {
         4.0 + gc - rc
     };
-    (py_mod(h / 6.0, 1.0), s, v)
+    ((h / 6.0).rem_euclid(1.0), s, v)
 }
 
 /// colorsys.hsv_to_rgb, channels in 0-1.
@@ -167,7 +162,7 @@ pub fn blend(a: Rgb, b: Rgb, t: f64) -> Rgb {
     if c2 < ACHROMATIC {
         h2 = h1;
     }
-    let dh = py_mod(h2 - h1 + PI, 2.0 * PI) - PI; // shortest arc
+    let dh = (h2 - h1 + PI).rem_euclid(2.0 * PI) - PI; // shortest arc
     from_oklch(l1 + (l2 - l1) * t, c1 + (c2 - c1) * t, h1 + dh * t)
 }
 
@@ -177,24 +172,24 @@ pub fn ease(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// A timed transition between two colours; times in seconds.
+/// A timed transition between two colours.
 pub struct Fade {
     pub from: Rgb,
     pub to: Rgb,
-    pub start: f64,
-    pub duration: f64,
+    pub start: Instant,
+    pub duration: Duration,
 }
 
 impl Fade {
-    pub fn done(&self, now: f64) -> bool {
+    pub fn done(&self, now: Instant) -> bool {
         now >= self.start + self.duration
     }
 
-    pub fn color_at(&self, now: f64) -> Rgb {
+    pub fn color_at(&self, now: Instant) -> Rgb {
         if self.done(now) {
             return self.to;
         }
-        blend(self.from, self.to, ease((now - self.start) / self.duration))
+        blend(self.from, self.to, ease((now - self.start).as_secs_f64() / self.duration.as_secs_f64()))
     }
 }
 
@@ -274,13 +269,15 @@ mod tests {
 
     #[test]
     fn fade_runs_over_its_duration_and_zero_snaps() {
-        let f = Fade { from: [10, 20, 30], to: [200, 100, 50], start: 100.0, duration: 1.0 };
-        assert_eq!(f.color_at(100.0), [10, 20, 30]);
-        assert!(!f.done(100.5));
-        assert_eq!(f.color_at(101.0), [200, 100, 50]);
-        assert!(f.done(101.0));
-        let snap = Fade { from: [10, 20, 30], to: [200, 100, 50], start: 5.0, duration: 0.0 };
-        assert_eq!(snap.color_at(5.0), [200, 100, 50]);
-        assert!(snap.done(5.0));
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let f = Fade { from: [10, 20, 30], to: [200, 100, 50], start: t0, duration: Duration::from_secs(1) };
+        assert_eq!(f.color_at(t0), [10, 20, 30]);
+        assert!(!f.done(at(0.5)));
+        assert_eq!(f.color_at(at(1.0)), [200, 100, 50]);
+        assert!(f.done(at(1.0)));
+        let snap = Fade { from: [10, 20, 30], to: [200, 100, 50], start: t0, duration: Duration::ZERO };
+        assert_eq!(snap.color_at(t0), [200, 100, 50]);
+        assert!(snap.done(t0));
     }
 }

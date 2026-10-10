@@ -27,8 +27,9 @@ fn led_groups() {
     let f = fixtures();
     let g = &f["groups"];
     assert_eq!(leds::all_indexes(), bytes(&g["all"]));
-    assert_eq!(leds::keys(), bytes(&g["keys"]));
-    assert_eq!(leds::decorative(), bytes(&g["decorative"]));
+    let (keys, decorative) = leds::zones();
+    assert_eq!(keys, bytes(&g["keys"]));
+    assert_eq!(decorative, bytes(&g["decorative"]));
     assert_eq!(leds::outer_frame(), bytes(&g["outer_frame"]));
 }
 

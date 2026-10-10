@@ -111,10 +111,11 @@ briefly through an in-between hue. Smoothstep easing starts and ends gently.
 If another change arrives mid-fade, the next fade starts from whatever is on
 the LEDs at that moment, so it redirects without a jump. Each frame repaints
 the whole keyboard in one pass with the keypress pulse layered on, and frames
-are paced to a budget rather than a fixed sleep: a full repaint is ~26ms of USB
-time, so fades run at ~39fps, about the hardware ceiling. Each report waits for
-the keyboard's ack (typically ~1ms, 30ms timeout) before the next is sent, so
-writes never outrun what the device has processed.
+are paced to a budget rather than a fixed sleep: a full repaint is ~37ms of USB
+time, so fades run at ~27fps. Each report is followed by a 2ms pause and then a
+wait for the keyboard's ack (30ms timeout) - the SignalRGB plugin's sequence.
+Both matter: dropping the pause (39fps) hung the keyboard's firmware after a
+few minutes, recoverable only by resetting the USB device.
 
 ### Reactive pulse
 

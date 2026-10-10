@@ -51,9 +51,8 @@ const SAMPLE_SIZE: u32 = 256;
 const FALLBACK: McRgb = McRgb::from_u32(0x4285F4);
 
 /// (r, g, b) of one entry of the 32-byte AccentPalette blob.
-pub fn decode_palette(palette: &[u8], index: usize) -> Option<Rgb> {
-    let entry = palette.get(index * 4..index * 4 + 3)?;
-    Some([entry[0], entry[1], entry[2]])
+fn decode_palette(palette: &[u8], index: usize) -> Option<Rgb> {
+    palette.get(index * 4..index * 4 + 3)?.try_into().ok()
 }
 
 fn wallpaper_path() -> PathBuf {

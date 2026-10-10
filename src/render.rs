@@ -12,8 +12,8 @@
 use crate::color::{Rgb, boost, hexcolor, scale};
 use crate::leds;
 
-pub const KEY_GAIN: f64 = 1.5; // keys: compensate for opaque keycaps (capped at 255)
-pub const DECOR_GAIN: f64 = 0.5; // logo + light strips: bare LEDs, tone them down
+const KEY_GAIN: f64 = 1.5; // keys: compensate for opaque keycaps (capped at 255)
+const DECOR_GAIN: f64 = 0.5; // logo + light strips: bare LEDs, tone them down
 
 /// Pulse peak = DECOR_GAIN x (1 + PULSE_BOOST) = 1.25x the base colour.
 pub const PULSE_BOOST: f64 = 1.5;
@@ -40,7 +40,8 @@ pub struct Layout {
 
 impl Layout {
     pub fn new() -> Self {
-        Self { keys: leds::keys(), decorative: leds::decorative(), outer_frame: leds::outer_frame() }
+        let (keys, decorative) = leds::zones();
+        Self { keys, decorative, outer_frame: leds::outer_frame() }
     }
 
     /// Every LED's colour, pulse layered on the outer frame.
@@ -77,7 +78,7 @@ mod tests {
     fn keys_brighter_and_decorative_dimmer() {
         let l = Layout::new();
         let f = l.frame_for(BASE, 0.0, 0.0);
-        assert_eq!(f[usize::from(leds::keys()[0])], scale(BASE, KEY_GAIN));
+        assert_eq!(f[usize::from(leds::zones().0[0])], scale(BASE, KEY_GAIN));
         for i in [leds::LOGOS[0], leds::CENTER_STRIP[0], l.outer_frame[0]] {
             assert_eq!(f[usize::from(i)], scale(BASE, DECOR_GAIN));
         }
@@ -93,7 +94,7 @@ mod tests {
     fn pulse_brightens_only_the_outer_frame() {
         let l = Layout::new();
         let (rest, lit) = (l.frame_for(BASE, 0.0, 0.0), l.frame_for(BASE, 1.0, PULSE_BOOST));
-        let (outer, key, logo) = (usize::from(l.outer_frame[0]), usize::from(leds::keys()[0]), usize::from(leds::LOGOS[0]));
+        let (outer, key, logo) = (usize::from(l.outer_frame[0]), usize::from(leds::zones().0[0]), usize::from(leds::LOGOS[0]));
         assert!(max(lit[outer]) > max(rest[outer]));
         assert_eq!(lit[key], rest[key]);
         assert_eq!(lit[logo], rest[logo]);
