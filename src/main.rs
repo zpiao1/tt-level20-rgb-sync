@@ -329,8 +329,8 @@ fn run(args: &Args) -> i32 {
 
         if fade.is_some() || level > 0.0 {
             // Fading or pulsing: keep animating. Sleep only what is left of
-            // the frame budget - a full repaint already takes ~37ms of USB
-            // time, so a fixed sleep on top would cut the frame rate by a third.
+            // the frame budget - a full repaint already takes ~26ms of USB
+            // time, so a fixed sleep on top would cut the frame rate by ~40%.
             let left = FRAME_TICK - (epoch.elapsed().as_secs_f64() - now);
             if left > 0.0 {
                 std::thread::sleep(Duration::from_secs_f64(left));

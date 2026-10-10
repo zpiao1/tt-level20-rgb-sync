@@ -44,17 +44,24 @@ impl Hid {
             .find(|d| d.vendor_id() == VID && d.product_id() == PID && d.interface_number() == 1 && d.usage_page() == 0xFF00)
             .ok_or(format!("no vendor interface for {VID:04X}:{PID:04X}"))?;
         let dev = info.open_device(&api).map_err(|e| e.to_string())?;
-        dev.set_blocking_mode(false).map_err(|e| e.to_string())?;
+        // Drop any acks still queued from an earlier session: each send
+        // waits for *its* ack, and a stale one would satisfy it early.
+        let mut stale = [0u8; 65];
+        while dev.read_timeout(&mut stale, 0).map_err(|e| e.to_string())? > 0 {}
         Ok(Self { dev, _api: api })
     }
 }
 
+/// The keyboard acks every report, typically within 1 ms (3 ms worst seen).
+/// Waiting for it paces writes to what the device has actually processed; a
+/// missing ack only costs this timeout, as in the SignalRGB plugin.
+const ACK_TIMEOUT_MS: i32 = 30;
+
 impl Transport for Hid {
     fn send(&mut self, report: &[u8; 65]) -> Result<(), String> {
         self.dev.write(report).map_err(|e| e.to_string())?;
-        std::thread::sleep(Duration::from_millis(2));
         let mut ack = [0u8; 65];
-        self.dev.read(&mut ack).map_err(|e| e.to_string())?; // drain the device ack
+        self.dev.read_timeout(&mut ack, ACK_TIMEOUT_MS).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
