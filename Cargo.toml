@@ -1,0 +1,31 @@
+[package]
+name = "tt-keyboard-sync"
+version = "0.1.0"
+edition = "2024"
+description = "Thermaltake Level 20 RGB backlight following the Windows accent colour (or the wallpaper), with a keypress pulse"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+hidapi = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
+material-colors = { version = "0.5", features = ["quantize"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

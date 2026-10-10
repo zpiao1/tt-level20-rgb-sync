@@ -12,3 +12,6 @@ __pycache__/
 
 # Session scratch
 .remember/
+
+# Rust build output
+target/
