@@ -63,6 +63,7 @@ def dominant_color(path=WALLPAPER_PATH):
     from PIL import Image      # lazy: only the wallpaper source needs PIL
 
     with Image.open(path) as im:
+        im.draft("RGB", SAMPLE_SIZE)    # JPEG: decode at 1/2-1/8 scale, not full res
         im = im.convert("RGB")
         im.thumbnail(SAMPLE_SIZE, Image.Resampling.BILINEAR)
         quantized = im.quantize(colors=PALETTE_SIZE, method=Image.Quantize.MEDIANCUT)

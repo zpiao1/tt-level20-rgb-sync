@@ -62,7 +62,6 @@ def acquire_single_instance():
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
-        sock.listen(1)
         return sock
     except OSError:
         sock.close()

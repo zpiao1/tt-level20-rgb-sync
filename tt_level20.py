@@ -84,19 +84,16 @@ class Level20:
             payload[off + 3] = b & 0xFF
         return self._send_payload(payload)
 
-    def set_leds(self, colors_by_index, flush=True):
+    def set_leds(self, colors_by_index):
         """Update LEDs. Only reports containing an LED whose colour actually
         changed are resent, so callers can always pass a whole frame."""
         changed = [i for i, rgb in colors_by_index.items() if self.state.get(i) != rgb]
         self.state.update(colors_by_index)
-        if not flush:
-            return []
         return [self._send_report(n) for n in reports_touching(changed)]
 
     def set_solid(self, r, g, b):
         """Paint every LED the same colour."""
-        self.state.update({i: (r, g, b) for i in ALL_INDEXES})
-        return [self._send_report(n) for n in range(len(REPORT_INDEXES))]
+        return self.set_leds(dict.fromkeys(ALL_INDEXES, (r, g, b)))
 
     def close(self):
         self.dev.close()

@@ -19,10 +19,8 @@ class PulseEnvelope:
     fast typing produces a steady shimmer instead of runaway glare.
     """
 
-    def __init__(self, decay_tau=0.12, impulse=1.0, ceiling=1.0):
+    def __init__(self, decay_tau=0.12):
         self.decay_tau = decay_tau
-        self.impulse = impulse
-        self.ceiling = ceiling
         self._level_at_mark = 0.0
         self._marked_at = time.monotonic()
         self._lock = threading.Lock()
@@ -36,15 +34,12 @@ class PulseEnvelope:
     def trigger(self):
         now = time.monotonic()
         with self._lock:
-            self._level_at_mark = min(self.ceiling, self._decayed(now) + self.impulse)
+            self._level_at_mark = min(1.0, self._decayed(now) + 1.0)
             self._marked_at = now
 
     def level(self):
         with self._lock:
             return self._decayed(time.monotonic())
-
-    def is_at_rest(self, epsilon=0.01):
-        return self.level() < epsilon
 
 
 class KeypressWatcher:
