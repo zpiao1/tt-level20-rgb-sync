@@ -1,5 +1,5 @@
 //! Byte-identical output with the original Python implementation, which
-//! generated tests/fixtures.json (make_fixtures.py, in the history).
+//! generated tests/fixtures.json (make_fixtures.py, removed with the Python - see git history).
 
 use serde_json::Value;
 

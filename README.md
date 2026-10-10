@@ -7,40 +7,38 @@ Thermaltake, Razer, or SignalRGB software involved at runtime.
 ## Usage
 
 ```
-python sync.py --reactive          # accent sync + keypress pulse
-python sync.py                     # accent sync only
-python sync.py --source wallpaper  # follow the wallpaper instead
-python sync.py --once              # apply current colour and exit
-python sync.py --reactive --boost 0.9 --decay 0.20
-python sync.py --fade 2.5          # slower colour transitions (0 = snap)
-python accent.py                   # print accent colour and its LED version
-python wallpaper.py                # same, for the wallpaper pick
-python -m unittest test_color -v   # colour-logic tests
-python tt_level20.py               # hardware self-test: red/green/blue/amber
-python reactive.py                 # visualise the pulse envelope in the terminal
+tt-keyboard-sync --reactive            # accent sync + keypress pulse
+tt-keyboard-sync                       # accent sync only
+tt-keyboard-sync --source wallpaper    # follow the wallpaper instead
+tt-keyboard-sync --once                # apply current colour and exit
+tt-keyboard-sync --reactive --boost 0.9 --decay 0.20
+tt-keyboard-sync --fade 2.5            # slower colour transitions (0 = snap)
+tt-keyboard-sync --log FILE            # also append output to FILE
+cargo test --release                   # colour, frame, USB-report and watcher tests
 ```
 
-Requires `pip install hidapi pillow pynput`.
-
-Runs automatically at login via a Startup shortcut:
+A single Rust binary with no runtime dependencies. Install (and re-install
+after changing the code) with `powershell -File install-autostart.ps1`: it
+stops the running copy (Windows can't replace a running exe), runs
+`cargo install` into `~/.cargo/bin`, and points the Startup shortcut
 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TT Keyboard Sync.lnk`
-(launches `pythonw` so there is no console window; output goes to `sync.log`).
-Delete that shortcut to disable autostart. Only one instance can run at a time -
-the process holds loopback port 49731 as a lock.
+at it with `--reactive --log sync.log`. Delete that shortcut to disable
+autostart. Only one instance can run at a time - the process holds loopback
+port 49731 as a lock. If the keyboard is unplugged, the daemon retries the
+connection every 2 s and repaints when it is back.
 
 ## How it works
 
 | File | Role |
 |---|---|
-| `tt_level20.py` | USB HID driver for `264A:3017` |
-| `leds.py`       | LED index groups (keys, logos, centre strip, outer frame) |
-| `accent.py`     | Reads the Windows accent colour from the registry |
-| `wallpaper.py`  | Finds current wallpaper, extracts a dominant colour |
-| `ledcolor.py`   | Adapts any source colour for LED display; fades |
-| `render.py`     | Base colour -> per-LED frame, with per-zone gains |
-| `reactive.py`   | Keypress listener + hue-preserving pulse |
-| `watchers.py`   | Win32 change notifications (registry key / folder) |
-| `sync.py`       | Ties it together; waits for events, renders pulse |
+| `src/level20.rs` | USB HID driver for `264A:3017` |
+| `src/leds.rs`    | LED index groups (keys, logos, centre strip, outer frame) |
+| `src/source.rs`  | Colour sources: Windows accent (registry), wallpaper (M3 source colour) |
+| `src/color.rs`   | Adapts any source colour for LED display; fades |
+| `src/render.rs`  | Base colour -> per-LED frame, with per-zone gains |
+| `src/win.rs`     | Win32 change notifications and the keypress hook |
+| `src/main.rs`    | Ties it together; waits for events, renders pulse |
+| `src/parity.rs`  | Holds the output to `tests/fixtures.json`, recorded from the original Python implementation (byte-identical USB reports) |
 
 ### Colour sources
 
@@ -56,8 +54,14 @@ matches it, but it's the title-bar colourization value. On this machine it
 stayed on a stale colour and snapped back to it ~50ms after each accent
 change, so an earlier version briefly showed the new colour and then reverted.
 
-`--source wallpaper` uses this project's own pick: median-cut the wallpaper into
-16 buckets, score each on `frequency x saturation x brightness`.
+`--source wallpaper` uses the wallpaper's Material 3 source colour - Celebi
+quantization + Score, via the `material-colors` crate, the same code as
+[m3-terminal-theme](https://github.com/zpiao1/m3-terminal-theme) - so the
+keyboard shows exactly the colour the terminal theme is built from. It is read
+from `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper`; Windows
+re-transcodes into this one file whenever the wallpaper changes (slideshow
+included), so its mtime is a reliable change signal. The decode runs off the
+render thread, so it never stalls a pulse or fade.
 
 ### Event-driven updates
 
@@ -73,8 +77,8 @@ is repainted only when the token actually differs. The wallpaper source also
 waits for the file to stop changing before decoding it, so a burst of writes
 while Windows transcodes produces one repaint, not several.
 
-The main loop blocks on a single event set by the colour watcher and by the
-keypress listener, so at rest it uses no CPU at all, and a keypress starts the
+The main loop blocks on a single channel fed by the colour watcher and by the
+keypress hook, so at rest it uses no CPU at all, and a keypress starts the
 pulse immediately. `--interval` is only a safety re-check (default 60s) in case
 a notification is ever missed, e.g. across sleep/resume; if notifications
 can't be registered at all it falls back to polling every 2s.
@@ -119,19 +123,14 @@ brightest channel saturating while the others keep climbing and shift the hue. T
 so branding stays steady. Held keys pulse once: Windows auto-repeat is
 suppressed by firing only on the up->down transition.
 
-The key listener notes only *that* a key was pressed. Key identity is used
-solely as an in-memory dedupe token for auto-repeat, is never logged or
-persisted, and is discarded on release.
+The key listener (a `WH_KEYBOARD_LL` hook on its own thread) notes only *that*
+a key was pressed. The virtual-key code is used solely as an in-memory
+held/released flag to suppress auto-repeat, is never logged or persisted, and
+is cleared on release. The hook does nothing else, because Windows waits on it
+for every keystroke system-wide.
 
-The wallpaper is read from `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper`.
-Windows re-transcodes into this one file whenever the wallpaper changes, so its
-mtime is a reliable change signal — which matters here because this desktop uses
-a wallpaper **slideshow**, not a fixed image.
-
-Colour choice deliberately avoids a plain average, which on most photos yields a
-muddy grey-brown. Instead the image is median-cut into 16 buckets and each is
-scored on `frequency x saturation x brightness`, then floored to a minimum
-saturation/value so it reads well on LEDs.
+Until Oct 2026 this was Python (hidapi, Pillow, pynput); the Rust port was
+checked byte-for-byte against it (see `make_fixtures.py` in the history).
 
 ## Device protocol
 

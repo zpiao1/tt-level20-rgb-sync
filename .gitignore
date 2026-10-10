@@ -6,10 +6,6 @@ baseline/
 # Runtime output
 sync.log
 
-# Python build residue
-__pycache__/
-*.pyc
-
 # Session scratch
 .remember/
 
