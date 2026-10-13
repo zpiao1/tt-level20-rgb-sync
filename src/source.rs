@@ -7,7 +7,7 @@
 //! whether the colour really changed (the watched key/folder holds other
 //! things too).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use material_colors::color::Rgb as McRgb;
@@ -49,6 +49,8 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 /// What Android (and m3-terminal-theme) downsamples to before quantizing.
 const SAMPLE_SIZE: u32 = 256;
 const FALLBACK: McRgb = McRgb::from_u32(0x4285F4);
+/// What to show when the wallpaper can't be read at startup.
+pub const FALLBACK_RGB: Rgb = [FALLBACK.red, FALLBACK.green, FALLBACK.blue];
 
 /// (r, g, b) of one entry of the 32-byte AccentPalette blob.
 fn decode_palette(palette: &[u8], index: usize) -> Option<Rgb> {
@@ -108,7 +110,7 @@ impl Source {
                     }
                     last = current;
                 }
-                Ok(m3_source_color())
+                m3_source_color(&wallpaper_path())
             }
         }
     }
@@ -123,20 +125,18 @@ impl Source {
 }
 
 /// Celebi + Score on the downsampled wallpaper, as m3-terminal-theme's
-/// palette.rs does it (keep the two in step).
-fn m3_source_color() -> Rgb {
-    let sample = || -> Option<Vec<McRgb>> {
-        let img = image::ImageReader::open(wallpaper_path()).ok()?.with_guessed_format().ok()?.decode().ok()?;
+/// palette.rs does it (keep the two in step). FALLBACK if nothing scores;
+/// an error if the image can't be read.
+fn m3_source_color(path: &Path) -> Result<Rgb, String> {
+    let sample = || -> image::ImageResult<Vec<McRgb>> {
+        let img = image::ImageReader::open(path)?.with_guessed_format()?.decode()?;
         let small = img.thumbnail(SAMPLE_SIZE, SAMPLE_SIZE).to_rgb8();
-        Some(small.pixels().map(|p| McRgb::new(p[0], p[1], p[2])).collect())
+        Ok(small.pixels().map(|p| McRgb::new(p[0], p[1], p[2])).collect())
     };
-    let source = sample()
-        .and_then(|pixels| {
-            let quantized = QuantizerCelebi::quantize(&pixels, 128);
-            Score::score(&quantized.color_to_count, None, Some(FALLBACK), None).first().copied()
-        })
-        .unwrap_or(FALLBACK);
-    [source.red, source.green, source.blue]
+    let pixels = sample().map_err(|e| format!("{}: {e}", path.display()))?;
+    let quantized = QuantizerCelebi::quantize(&pixels, 128);
+    let source = Score::score(&quantized.color_to_count, None, Some(FALLBACK), None).first().copied().unwrap_or(FALLBACK);
+    Ok([source.red, source.green, source.blue])
 }
 
 #[cfg(test)]
@@ -161,6 +161,20 @@ mod tests {
     fn palette_bytes_are_rgb_order() {
         // Unlike DWM\AccentColor (ABGR), each palette entry is R, G, B, A.
         assert_eq!(decode_palette(&PALETTE, 0), Some([0xAE, 0xE8, 0xDF]));
+    }
+
+    /// m3-terminal-theme's palette.rs has the same test with the same expected
+    /// colour: the keyboard must pick exactly the terminal's source colour.
+    #[test]
+    fn source_color_matches_m3_terminal_theme() {
+        let path = std::env::temp_dir().join(format!("tt-sync-source-{}.png", std::process::id()));
+        image::RgbImage::from_fn(300, 200, |x, y| image::Rgb([(x * 255 / 299) as u8, (y * 255 / 199) as u8, 160]))
+            .save(&path)
+            .unwrap();
+        let got = m3_source_color(&path).map(crate::color::hexcolor);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got.as_deref(), Ok("#EB17A0"));
+        assert!(m3_source_color(Path::new("no such wallpaper")).is_err());
     }
 
     #[test]

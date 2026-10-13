@@ -88,7 +88,7 @@ pub fn scale(rgb: Rgb, factor: f64) -> Rgb {
         return rgb;
     }
     let factor = factor.min(255.0 / f64::from(peak));
-    rgb.map(|c| round_channel(f64::from(c) * factor).min(255))
+    rgb.map(|c| round_channel(f64::from(c) * factor)) // `as u8` saturates, so no channel wraps
 }
 
 /// Keypress pulse: brighten by up to (1 + level*amount), hue unchanged.

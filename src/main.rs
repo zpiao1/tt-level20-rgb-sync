@@ -11,12 +11,16 @@
 //!     tt-keyboard-sync --interval 30          safety re-check period in seconds
 //!     tt-keyboard-sync --log FILE             also append output to FILE
 #![windows_subsystem = "windows"]
+// Only win.rs may use unsafe (for Win32 calls), and every block there says why it is sound.
+#![deny(unsafe_code)]
+#![warn(clippy::undocumented_unsafe_blocks)]
 
 mod color;
 mod leds;
 mod level20;
 #[cfg(test)]
 mod parity;
+mod pulse;
 mod render;
 mod source;
 mod win;
@@ -25,11 +29,12 @@ use std::fs::File;
 use std::io::Write;
 use std::net::TcpListener;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use color::{Fade, Rgb, hexcolor, normalize_for_leds};
 use level20::{Hid, Level20};
+use pulse::Pulse;
 use render::{Frame, Layout, PULSE_BOOST, describe};
 use source::Source;
 
@@ -81,8 +86,10 @@ fn parse_args() -> Result<Args, String> {
             }
             "--interval" => a.interval = Some(seconds(number()?)?),
             "--fade" => a.fade = seconds(number()?)?,
-            "--boost" => a.boost = number()?,
-            "--decay" => a.decay = number()?,
+            // A negative boost dims on keypress; a decay <= 0 never settles
+            // (the pulse would grow, and the loop never rest).
+            "--boost" => a.boost = number().and_then(|n| in_range(&arg, n, n >= 0.0, ">= 0"))?,
+            "--decay" => a.decay = number().and_then(|n| in_range(&arg, n, n > 0.0, "> 0"))?,
             "--log" => a.log = Some(value()?),
             "--once" => a.once = true,
             "--reactive" => a.reactive = true,
@@ -90,6 +97,11 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(a)
+}
+
+/// `n` if it is finite and `ok`, else why not.
+fn in_range(arg: &str, n: f64, ok: bool, rule: &str) -> Result<f64, String> {
+    if n.is_finite() && ok { Ok(n) } else { Err(format!("{arg} must be a number {rule}, not {n}")) }
 }
 
 struct Log(Option<File>);
@@ -101,33 +113,6 @@ impl Log {
         if let Some(f) = &mut self.0 {
             let _ = writeln!(f, "{line}");
         }
-    }
-}
-
-/// Brightness multiplier that jumps on a keypress and decays back to rest.
-///
-/// Repeated presses re-trigger toward the ceiling rather than summing, so fast
-/// typing produces a steady shimmer instead of runaway glare.
-struct Pulse {
-    decay_tau: f64,
-    mark: Mutex<(f64, Instant)>, // level at the last trigger, and when
-}
-
-impl Pulse {
-    fn decayed(&self, (level, at): (f64, Instant), now: Instant) -> f64 {
-        let dt = now.saturating_duration_since(at).as_secs_f64();
-        if dt <= 0.0 { level } else { level * (-dt / self.decay_tau).exp() }
-    }
-
-    fn trigger(&self) {
-        let now = Instant::now();
-        let mut mark = self.mark.lock().expect("pulse lock");
-        *mark = ((self.decayed(*mark, now) + 1.0).min(1.0), now);
-    }
-
-    fn level(&self) -> f64 {
-        let mark = *self.mark.lock().expect("pulse lock");
-        self.decayed(mark, Instant::now())
     }
 }
 
@@ -166,8 +151,11 @@ fn follow_source(source: Source, mut last: Option<Vec<u8>>, interval: Option<Dur
             while notify_rx.try_recv().is_ok() {} // one check covers a burst
             let token = source.token();
             if token.is_some() && token != last {
-                last = token;
-                if tx.send(Msg::Color(source.color())).is_err() {
+                let color = source.color();
+                if color.is_ok() {
+                    last = token; // a failed read (say, a half-written file) is retried next check
+                }
+                if tx.send(Msg::Color(color)).is_err() {
                     return;
                 }
             }
@@ -262,9 +250,15 @@ fn run(args: &Args) -> i32 {
     };
 
     let source = args.source;
-    let token = source.token();
+    let mut token = source.token();
     let raw = match source.color() {
         Ok(c) => c,
+        // Show the fallback until the follower below manages a read.
+        Err(e) if source == Source::Wallpaper => {
+            log.line(&format!("  wallpaper unreadable ({e}); using the fallback colour"));
+            token = None;
+            source::FALLBACK_RGB
+        }
         Err(e) => {
             log.line(&format!("ERROR: {e}"));
             return 1;
@@ -285,7 +279,7 @@ fn run(args: &Args) -> i32 {
     let (tx, rx) = mpsc::channel();
     let mode = follow_source(source, token, args.interval, tx.clone());
 
-    let pulse = Arc::new(Pulse { decay_tau: args.decay, mark: Mutex::new((0.0, Instant::now())) });
+    let pulse = Arc::new(Pulse::new(args.decay));
     if args.reactive {
         let p = Arc::clone(&pulse);
         match win::start_key_hook(move || {
@@ -357,5 +351,18 @@ fn run(args: &Args) -> i32 {
         } else {
             pending = rx.recv_timeout(RECONNECT_EVERY).ok(); // wake to retry the connection
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boost_and_decay_ranges() {
+        assert_eq!(in_range("--decay", 0.12, true, "> 0"), Ok(0.12));
+        assert!(in_range("--decay", f64::INFINITY, true, "> 0").is_err());
+        assert!(in_range("--boost", f64::NAN, true, ">= 0").is_err());
+        assert_eq!(in_range("--boost", -1.0, false, ">= 0"), Err("--boost must be a number >= 0, not -1".into()));
     }
 }

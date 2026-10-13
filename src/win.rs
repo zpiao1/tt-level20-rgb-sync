@@ -1,5 +1,10 @@
 //! The Win32 calls tt-keyboard-sync needs: registry reads, change
 //! notifications and the low-level keyboard hook.
+//!
+//! The only module allowed `unsafe` (main.rs denies it everywhere else).
+//! Every block is a direct Win32 call; its SAFETY comment says why the
+//! pointers and handles it passes are valid for the duration of the call.
+#![allow(unsafe_code)]
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -9,13 +14,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindFirstChangeNotificationW, FindNextChangeNotification,
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
+    FindNextChangeNotification,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_BINARY, RegGetValueW, RegNotifyChangeKeyValue,
-    RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_BINARY, RegCloseKey, RegGetValueW,
+    RegNotifyChangeKeyValue, RegOpenKeyExW,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -30,6 +36,8 @@ fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
 /// Built for the windows subsystem (no console at login); when run from a
 /// terminal, write output to that terminal.
 pub fn attach_parent_console() {
+    // SAFETY: neither call takes pointers; both are harmless if there is no
+    // parent console (AttachConsole just fails).
     unsafe {
         if GetStdHandle(STD_OUTPUT_HANDLE).is_null() {
             AttachConsole(ATTACH_PARENT_PROCESS);
@@ -41,6 +49,8 @@ pub fn attach_parent_console() {
 pub fn read_binary(subkey: &str, value: &str) -> Option<Vec<u8>> {
     let (key, name) = (wide(subkey), wide(value));
     let mut size = 0u32;
+    // SAFETY: key and name are NUL-terminated and outlive the closure; `buf`
+    // is null (size query) or points to a buffer of at least `*size` bytes.
     let query = |buf: *mut u8, size: &mut u32| unsafe {
         RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_BINARY, std::ptr::null_mut(), buf.cast(), size)
     };
@@ -64,55 +74,79 @@ pub fn read_binary(subkey: &str, value: &str) -> Option<Vec<u8>> {
 /// Calls `notify` whenever a value directly under HKCU\`subkey` is set.
 pub fn watch_registry(subkey: &str, notify: impl Fn() -> bool + Send + 'static) -> Result<(), String> {
     let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: subkey is NUL-terminated and outlives the call; `key` is a
+    // valid out-pointer.
     let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, wide(subkey).as_ptr(), 0, KEY_NOTIFY, &mut key) };
     if rc != ERROR_SUCCESS {
         return Err(format!("RegOpenKeyExW({subkey}) failed ({rc})"));
     }
+    // SAFETY: null security attributes and name are allowed: an unnamed
+    // auto-reset event.
     let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    if event.is_null() {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: `key` was opened above and is not used after this.
+        unsafe { RegCloseKey(key) };
+        return Err(format!("CreateEventW failed: {err}"));
+    }
     let (key, event) = (key as usize, event as usize); // raw handles aren't Send
     // Registered (and re-registered after each signal) from the watcher
     // thread, which lives as long as the registration, as the API requires.
+    // SAFETY: the watcher thread owns `key` and `event` and closes them only
+    // after its last call to this.
     let arm = move || unsafe {
         RegNotifyChangeKeyValue(key as HKEY, 0, REG_NOTIFY_CHANGE_LAST_SET, event as HANDLE, 1) == ERROR_SUCCESS
     };
-    spawn_watcher(event, arm, arm, notify)
+    // SAFETY: runs once, on the watcher thread, after its last use of either handle.
+    let close = move || unsafe {
+        CloseHandle(event as HANDLE);
+        RegCloseKey(key as HKEY);
+    };
+    spawn_watcher(event, arm, arm, close, notify)
 }
 
 /// Calls `notify` whenever a file in `dir` is written or replaced.
 pub fn watch_directory(dir: &Path, notify: impl Fn() -> bool + Send + 'static) -> Result<(), String> {
     // Windows may replace the file, or rewrite it in place.
     let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+    // SAFETY: the path is a NUL-terminated temporary that outlives the call.
     let handle = unsafe { FindFirstChangeNotificationW(wide(dir).as_ptr(), 0, filter) };
     if handle == INVALID_HANDLE_VALUE {
         return Err(format!("FindFirstChangeNotificationW({}) failed: {}", dir.display(), std::io::Error::last_os_error()));
     }
     let handle = handle as usize;
-    spawn_watcher(handle, || true, move || unsafe { FindNextChangeNotification(handle as HANDLE) != 0 }, notify)
+    // SAFETY: the watcher thread owns `handle` and calls this before `close`.
+    let rearm = move || unsafe { FindNextChangeNotification(handle as HANDLE) != 0 };
+    // SAFETY: runs once, on the watcher thread, after its last use of `handle`.
+    let close = move || unsafe {
+        FindCloseChangeNotification(handle as HANDLE);
+    };
+    spawn_watcher(handle, || true, rearm, close, notify)
 }
 
 /// Waits on `handle` (signalled per change). `arm` registers the notification
 /// on the watcher thread; `rearm` runs after each signal, BEFORE notifying, so
 /// a change made while the receiver works is not lost. `notify` returning
-/// false (receiver gone) ends the thread.
+/// false (receiver gone) ends the thread. `close` releases the handles when
+/// the thread ends, including when arming fails.
 fn spawn_watcher(
     handle: usize,
     arm: impl FnOnce() -> bool + Send + 'static,
     rearm: impl Fn() -> bool + Send + 'static,
+    close: impl FnOnce() + Send + 'static,
     notify: impl Fn() -> bool + Send + 'static,
 ) -> Result<(), String> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let armed = arm();
         let _ = ready_tx.send(armed);
-        if !armed {
-            return;
-        }
-        while unsafe { WaitForSingleObject(handle as HANDLE, INFINITE) } == WAIT_OBJECT_0 {
+        // SAFETY: `handle` stays open until `close` below.
+        while armed && unsafe { WaitForSingleObject(handle as HANDLE, INFINITE) } == WAIT_OBJECT_0 {
             if !rearm() || !notify() {
                 break;
             }
         }
-        unsafe { CloseHandle(handle as HANDLE) };
+        close();
     });
     // Don't return until the notification is registered; a change made
     // between spawning and arming would otherwise be missed.
@@ -138,21 +172,26 @@ struct HookState {
 
 static HOOK: OnceLock<HookState> = OnceLock::new();
 
+/// # Safety
+/// Only for Windows to call, as the WH_KEYBOARD_LL hook procedure.
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 {
-        if let Some(state) = HOOK.get() {
-            let vk = (unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) }.vkCode & 0xFF) as usize;
-            match wparam as u32 {
-                WM_KEYDOWN | WM_SYSKEYDOWN => {
-                    if !state.held[vk].swap(true, Ordering::Relaxed) {
-                        (state.on_press)();
-                    }
+    if code == HC_ACTION as i32
+        && let Some(state) = HOOK.get()
+    {
+        // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, lParam points to a
+        // KBDLLHOOKSTRUCT that is valid for the duration of this call.
+        let vk = (unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) }.vkCode & 0xFF) as usize;
+        match wparam as u32 {
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                if !state.held[vk].swap(true, Ordering::Relaxed) {
+                    (state.on_press)();
                 }
-                WM_KEYUP | WM_SYSKEYUP => state.held[vk].store(false, Ordering::Relaxed),
-                _ => {}
             }
+            WM_KEYUP | WM_SYSKEYUP => state.held[vk].store(false, Ordering::Relaxed),
+            _ => {}
         }
     }
+    // SAFETY: passes Windows' own arguments on unchanged, as hooks must.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
@@ -164,12 +203,16 @@ pub fn start_key_hook(on_press: impl Fn() + Send + Sync + 'static) -> Result<(),
     }
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        // SAFETY: keyboard_proc has the HOOKPROC signature, and a low-level
+        // hook needs no DLL, so this module's own handle is accepted.
         let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), GetModuleHandleW(std::ptr::null()), 0) };
         let _ = ready_tx.send(if hook.is_null() { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) });
         if hook.is_null() {
             return;
         }
+        // SAFETY: MSG is plain data, for which all-zero bytes are valid.
         let mut msg: MSG = unsafe { std::mem::zeroed() };
+        // SAFETY: `msg` is a valid out-pointer for every call.
         while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {}
     });
     ready_rx.recv().map_err(|e| e.to_string())?
@@ -188,6 +231,7 @@ mod tests {
 
     fn set(value: u32) {
         let data = value.to_le_bytes();
+        // SAFETY: NUL-terminated names; `data` is the 4 bytes passed.
         let rc = unsafe {
             RegSetKeyValueW(HKEY_CURRENT_USER, wide(KEY).as_ptr(), wide("v").as_ptr(), 4 /* REG_DWORD */, data.as_ptr().cast(), 4)
         };
@@ -204,6 +248,7 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| panic!("no notification for change {i}"));
             while rx.try_recv().is_ok() {}
         }
+        // SAFETY: NUL-terminated temporary that outlives the call.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(KEY).as_ptr()) };
     }
 
