@@ -8,7 +8,7 @@ use std::time::Instant;
 /// Repeated presses re-trigger to full rather than summing, so fast typing
 /// produces a steady shimmer instead of runaway glare.
 pub struct Pulse {
-    decay_tau: f64, // seconds
+    decay_tau: f64,              // seconds
     mark: Mutex<(f64, Instant)>, // level at the last trigger, and when
 }
 

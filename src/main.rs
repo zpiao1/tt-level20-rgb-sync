@@ -28,8 +28,8 @@ mod win;
 use std::fs::File;
 use std::io::Write;
 use std::net::TcpListener;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use color::{Fade, Rgb, hexcolor, normalize_for_leds};
@@ -204,12 +204,19 @@ impl Keyboard {
             self.next_attempt = Instant::now() + RECONNECT_EVERY;
             match self.connect() {
                 Ok(()) => {
-                    log.line(if self.ever_connected { "keyboard reconnected" } else { "keyboard opened, software mode active" });
+                    log.line(if self.ever_connected {
+                        "keyboard reconnected"
+                    } else {
+                        "keyboard opened, software mode active"
+                    });
                     (self.ever_connected, self.failing) = (true, false);
                 }
                 Err(e) => {
                     if !self.failing {
-                        log.line(&format!("  cannot open keyboard ({e}); retrying every {}s", RECONNECT_EVERY.as_secs()));
+                        log.line(&format!(
+                            "  cannot open keyboard ({e}); retrying every {}s",
+                            RECONNECT_EVERY.as_secs()
+                        ));
                         self.failing = true;
                     }
                     return false;

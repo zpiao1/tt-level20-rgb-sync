@@ -12,10 +12,12 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification, FindFirstChangeNotificationW,
-    FindNextChangeNotification,
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification,
+    FindFirstChangeNotificationW, FindNextChangeNotification,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -25,8 +27,8 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW, WH_KEYBOARD_LL, WM_KEYDOWN,
+    WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -52,7 +54,15 @@ pub fn read_binary(subkey: &str, value: &str) -> Option<Vec<u8>> {
     // SAFETY: key and name are NUL-terminated and outlive the closure; `buf`
     // is null (size query) or points to a buffer of at least `*size` bytes.
     let query = |buf: *mut u8, size: &mut u32| unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_BINARY, std::ptr::null_mut(), buf.cast(), size)
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            buf.cast(),
+            size,
+        )
     };
     if query(std::ptr::null_mut(), &mut size) != ERROR_SUCCESS {
         return None;
@@ -112,7 +122,11 @@ pub fn watch_directory(dir: &Path, notify: impl Fn() -> bool + Send + 'static) -
     // SAFETY: the path is a NUL-terminated temporary that outlives the call.
     let handle = unsafe { FindFirstChangeNotificationW(wide(dir).as_ptr(), 0, filter) };
     if handle == INVALID_HANDLE_VALUE {
-        return Err(format!("FindFirstChangeNotificationW({}) failed: {}", dir.display(), std::io::Error::last_os_error()));
+        return Err(format!(
+            "FindFirstChangeNotificationW({}) failed: {}",
+            dir.display(),
+            std::io::Error::last_os_error()
+        ));
     }
     let handle = handle as usize;
     // SAFETY: the watcher thread owns `handle` and calls this before `close`.
@@ -205,7 +219,8 @@ pub fn start_key_hook(on_press: impl Fn() + Send + Sync + 'static) -> Result<(),
     std::thread::spawn(move || {
         // SAFETY: keyboard_proc has the HOOKPROC signature, and a low-level
         // hook needs no DLL, so this module's own handle is accepted.
-        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), GetModuleHandleW(std::ptr::null()), 0) };
+        let hook =
+            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), GetModuleHandleW(std::ptr::null()), 0) };
         let _ = ready_tx.send(if hook.is_null() { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) });
         if hook.is_null() {
             return;
@@ -233,7 +248,14 @@ mod tests {
         let data = value.to_le_bytes();
         // SAFETY: NUL-terminated names; `data` is the 4 bytes passed.
         let rc = unsafe {
-            RegSetKeyValueW(HKEY_CURRENT_USER, wide(KEY).as_ptr(), wide("v").as_ptr(), 4 /* REG_DWORD */, data.as_ptr().cast(), 4)
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                wide(KEY).as_ptr(),
+                wide("v").as_ptr(),
+                4, /* REG_DWORD */
+                data.as_ptr().cast(),
+                4,
+            )
         };
         assert_eq!(rc, ERROR_SUCCESS);
     }

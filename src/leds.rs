@@ -47,6 +47,7 @@ pub fn zones() -> (Vec<u8>, Vec<u8>) {
 /// The rest of the U-frame (bottom edge + right vertical) is derived by
 /// subtraction - the plugin documents its extent but not an unambiguous order.
 pub fn outer_frame() -> Vec<u8> {
-    let rest = zones().1.into_iter().filter(|i| !CENTER_STRIP.contains(i) && !OUTER_LEFT.contains(i) && !LOGOS.contains(i));
+    let rest =
+        zones().1.into_iter().filter(|i| !CENTER_STRIP.contains(i) && !OUTER_LEFT.contains(i) && !LOGOS.contains(i));
     OUTER_LEFT.iter().copied().chain(rest).collect()
 }

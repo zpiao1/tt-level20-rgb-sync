@@ -94,7 +94,8 @@ mod tests {
     fn pulse_brightens_only_the_outer_frame() {
         let l = Layout::new();
         let (rest, lit) = (l.frame_for(BASE, 0.0, 0.0), l.frame_for(BASE, 1.0, PULSE_BOOST));
-        let (outer, key, logo) = (usize::from(l.outer_frame[0]), usize::from(leds::zones().0[0]), usize::from(leds::LOGOS[0]));
+        let (outer, key, logo) =
+            (usize::from(l.outer_frame[0]), usize::from(leds::zones().0[0]), usize::from(leds::LOGOS[0]));
         assert!(max(lit[outer]) > max(rest[outer]));
         assert_eq!(lit[key], rest[key]);
         assert_eq!(lit[logo], rest[logo]);

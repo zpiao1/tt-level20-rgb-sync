@@ -40,7 +40,9 @@ impl Hid {
         api.refresh_devices().map_err(|e| e.to_string())?;
         let info = api
             .device_list()
-            .find(|d| d.vendor_id() == VID && d.product_id() == PID && d.interface_number() == 1 && d.usage_page() == 0xFF00)
+            .find(|d| {
+                d.vendor_id() == VID && d.product_id() == PID && d.interface_number() == 1 && d.usage_page() == 0xFF00
+            })
             .ok_or(format!("no vendor interface for {VID:04X}:{PID:04X}"))?;
         Ok(Self(info.open_device(api).map_err(|e| e.to_string())?))
     }
@@ -114,7 +116,8 @@ impl<T: Transport> Level20<T> {
     pub fn set_leds(&mut self, frame: &Frame) -> Result<(), String> {
         // Decide against the old state first: reports 9 and 10 share LEDs, so
         // updating row by row would hide a shared change from report 10.
-        let touched = REPORT_INDEXES.map(|row| row.iter().any(|&i| self.state[usize::from(i)] != frame[usize::from(i)]));
+        let touched =
+            REPORT_INDEXES.map(|row| row.iter().any(|&i| self.state[usize::from(i)] != frame[usize::from(i)]));
         for &i in REPORT_INDEXES.as_flattened() {
             self.state[usize::from(i)] = frame[usize::from(i)];
         }

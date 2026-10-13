@@ -135,7 +135,8 @@ fn m3_source_color(path: &Path) -> Result<Rgb, String> {
     };
     let pixels = sample().map_err(|e| format!("{}: {e}", path.display()))?;
     let quantized = QuantizerCelebi::quantize(&pixels, 128);
-    let source = Score::score(&quantized.color_to_count, None, Some(FALLBACK), None).first().copied().unwrap_or(FALLBACK);
+    let source =
+        Score::score(&quantized.color_to_count, None, Some(FALLBACK), None).first().copied().unwrap_or(FALLBACK);
     Ok([source.red, source.green, source.blue])
 }
 
