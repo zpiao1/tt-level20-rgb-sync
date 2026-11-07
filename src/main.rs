@@ -28,7 +28,6 @@ mod win;
 use std::fs::File;
 use std::io::Write;
 use std::net::TcpListener;
-use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -117,7 +116,7 @@ impl Log {
 }
 
 enum Msg {
-    /// A key went down (only to wake the loop; the pulse is already marked).
+    /// A key went down.
     Key,
     /// The colour source changed; its new colour, or why it couldn't be read.
     Color(Result<Rgb, String>),
@@ -286,11 +285,9 @@ fn run(args: &Args) -> i32 {
     let (tx, rx) = mpsc::channel();
     let mode = follow_source(source, token, args.interval, tx.clone());
 
-    let pulse = Arc::new(Pulse::new(args.decay));
+    let mut pulse = Pulse::new(args.decay);
     if args.reactive {
-        let p = Arc::clone(&pulse);
         match win::start_key_hook(move || {
-            p.trigger();
             let _ = tx.send(Msg::Key);
         }) {
             Ok(()) => log.line(&format!(
@@ -310,17 +307,16 @@ fn run(args: &Args) -> i32 {
     loop {
         let frame_start = Instant::now();
         for msg in pending.take().into_iter().chain(rx.try_iter()) {
-            if let Msg::Color(result) = msg {
-                match result {
-                    Ok(raw) => {
-                        let target = normalize_for_leds(raw);
-                        // Start from what is on the LEDs right now, so a change
-                        // that lands mid-fade redirects smoothly, never jumps.
-                        fade = Some(Fade { from: shown, to: target, start: frame_start, duration: args.fade });
-                        log.line(&format!("{} changed -> {} -> {}", source.name(), hexcolor(raw), describe(target)));
-                    }
-                    Err(e) => log.line(&format!("  {} update failed: {e}", source.name())),
+            match msg {
+                Msg::Key => pulse.trigger(frame_start),
+                Msg::Color(Ok(raw)) => {
+                    let target = normalize_for_leds(raw);
+                    // Start from what is on the LEDs right now, so a change
+                    // that lands mid-fade redirects smoothly, never jumps.
+                    fade = Some(Fade { from: shown, to: target, start: frame_start, duration: args.fade });
+                    log.line(&format!("{} changed -> {} -> {}", source.name(), hexcolor(raw), describe(target)));
                 }
+                Msg::Color(Err(e)) => log.line(&format!("  {} update failed: {e}", source.name())),
             }
         }
 
@@ -334,7 +330,7 @@ fn run(args: &Args) -> i32 {
             }
         }
 
-        let mut level = if args.reactive { pulse.level() } else { 0.0 };
+        let mut level = pulse.level(frame_start);
         if level < LEVEL_EPSILON {
             level = 0.0; // a faint tail counts as at rest
         }
