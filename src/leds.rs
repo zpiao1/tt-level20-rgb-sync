@@ -51,3 +51,69 @@ pub fn outer_frame() -> Vec<u8> {
         zones().1.into_iter().filter(|i| !CENTER_STRIP.contains(i) && !OUTER_LEFT.contains(i) && !LOGOS.contains(i));
     OUTER_LEFT.iter().copied().chain(rest).collect()
 }
+
+/// Physical left-to-right X coordinate (`0.0` = leftmost edge, `1.0` = rightmost edge)
+/// for all 156 addressable LEDs on the Thermaltake Level 20 RGB.
+#[rustfmt::skip]
+#[allow(clippy::approx_constant)] // 0.318 is grid column 7/22, not 1/pi
+const LED_X_PAIRS: [(u8, f64); 156] = [
+    (0x00, 0.045), (0x01, 0.091), (0x02, 0.045), (0x03, 0.091), (0x04, 0.045), (0x05, 0.091),
+    (0x06, 0.045), (0x07, 0.091), (0x08, 0.136), (0x09, 0.182), (0x0A, 0.136), (0x0B, 0.182),
+    (0x0C, 0.136), (0x0D, 0.182), (0x0E, 0.136), (0x0F, 0.182), (0x10, 0.227), (0x11, 0.273),
+    (0x12, 0.227), (0x13, 0.273), (0x14, 0.227), (0x15, 0.273), (0x16, 0.227), (0x17, 0.273),
+    (0x18, 0.318), (0x19, 0.364), (0x1A, 0.318), (0x1B, 0.364), (0x1C, 0.318), (0x1D, 0.364),
+    (0x1E, 0.318), (0x1F, 0.364), (0x20, 0.409), (0x21, 0.455), (0x22, 0.409), (0x23, 0.455),
+    (0x24, 0.409), (0x25, 0.455), (0x26, 0.409), (0x27, 0.455), (0x28, 0.500), (0x29, 0.545),
+    (0x2A, 0.500), (0x2B, 0.545), (0x2C, 0.500), (0x2D, 0.545), (0x2E, 0.500), (0x2F, 0.636),
+    (0x30, 0.591), (0x31, 0.636), (0x32, 0.591), (0x33, 0.636), (0x34, 0.636), (0x36, 0.636),
+    (0x38, 0.727), (0x39, 0.773), (0x3A, 0.727), (0x3B, 0.773), (0x3C, 0.591), (0x3D, 0.773),
+    (0x3E, 0.773), (0x3F, 0.727), (0x40, 0.455), (0x41, 0.500), (0x42, 0.591), (0x44, 0.818),
+    (0x45, 0.909), (0x46, 1.000), (0x48, 0.864), (0x49, 0.909), (0x4A, 0.864), (0x4B, 0.909),
+    (0x4C, 0.864), (0x4D, 0.909), (0x4E, 0.864), (0x4F, 0.909), (0x50, 0.955), (0x51, 1.000),
+    (0x52, 0.955), (0x53, 1.000), (0x54, 0.955), (0x55, 1.000), (0x56, 0.955), (0x57, 0.955),
+    (0x5A, 0.100), (0x5B, 0.045), (0x5C, 0.155), (0x5D, 0.341), (0x5E, 0.500), (0x5F, 0.545),
+    (0x60, 0.045), (0x61, 0.136), (0x62, 0.182), (0x63, 0.227), (0x66, 0.727), (0x67, 0.773),
+    (0x68, 0.273), (0x69, 0.364), (0x6A, 0.409), (0x6B, 0.818), (0x75, 0.864), (0x76, 0.955),
+    (0x78, 0.818), (0x7A, 0.818), (0x7B, 0.636), (0x7C, 0.682), (0x7D, 0.727), (0x7E, 0.818),
+    (0x7F, 0.909), (0x82, 0.682), (0x83, 0.682), (0x84, 0.682), (0x85, 0.682), (0x86, 0.682),
+    (0x87, 0.682), (0x88, 0.682), (0x89, 0.629), (0x8A, 0.576), (0x8B, 0.682), (0x8C, 0.682),
+    (0x8D, 0.682), (0x8E, 0.682), (0x8F, 0.682), (0x90, 1.000), (0x91, 1.000), (0x92, 1.000),
+    (0x93, 0.947), (0x94, 0.894), (0x95, 0.841), (0x96, 0.788), (0x97, 0.735), (0x98, 1.000),
+    (0x99, 1.000), (0x9A, 1.000), (0x9F, 1.000), (0xA0, 0.045), (0xA1, 0.045), (0xA2, 0.045),
+    (0xA3, 0.045), (0xA6, 1.000), (0xA7, 1.000), (0xA8, 0.258), (0xA9, 0.205), (0xAA, 0.152),
+    (0xAB, 0.098), (0xAC, 0.045), (0xAD, 0.045), (0xAE, 0.045), (0xAF, 0.045), (0xB1, 0.000),
+    (0xB2, 0.682), (0xB3, 0.523), (0xB4, 0.470), (0xB5, 0.417), (0xB6, 0.364), (0xB7, 0.311),
+];
+
+/// Normalized horizontal coordinate (`0.0` = leftmost edge, `1.0` = rightmost edge)
+/// for every LED slot (`0..=255`). Unused slots default to `0.5`.
+pub fn x_positions() -> [f64; 256] {
+    let mut table = [0.5; 256];
+    for &(idx, x) in &LED_X_PAIRS {
+        table[usize::from(idx)] = x;
+    }
+    table
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn x_positions_match_all_156_leds_in_unit_bounds() {
+        let mut mapped = BTreeSet::new();
+        for &(idx, x) in &LED_X_PAIRS {
+            assert!((0.0..=1.0).contains(&x), "x out of [0,1] for LED {idx:#04x}: {x}");
+            assert!(mapped.insert(idx), "duplicate LED index in LED_X_PAIRS: {idx:#04x}");
+        }
+        let expected: BTreeSet<u8> = all_indexes().into_iter().collect();
+        assert_eq!(mapped, expected, "LED_X_PAIRS must match all_indexes() 1:1");
+
+        let table = x_positions();
+        for &(idx, x) in &LED_X_PAIRS {
+            assert!((table[usize::from(idx)] - x).abs() < f64::EPSILON);
+        }
+    }
+}

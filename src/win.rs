@@ -233,6 +233,38 @@ pub fn start_key_hook(on_press: impl Fn() + Send + Sync + 'static) -> Result<(),
     ready_rx.recv().map_err(|e| e.to_string())?
 }
 
+/// Returns `true` when `pid` refers to a live OS process (`pid == 0` always returns `false`).
+pub fn is_pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` is called with `PROCESS_QUERY_LIMITED_INFORMATION` and no inheritance.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut exit_code = 0u32;
+    // SAFETY: `handle` is non-null from `OpenProcess` and `exit_code` is a valid out pointer.
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) } != 0;
+    // SAFETY: `handle` was returned non-null by `OpenProcess` and is closed once here.
+    unsafe { CloseHandle(handle) };
+    ok && exit_code == STILL_ACTIVE as u32
+}
+
+#[cfg(test)]
+mod pid_tests {
+    use super::is_pid_alive;
+
+    #[test]
+    fn current_process_is_alive_and_zero_is_not() {
+        assert!(!is_pid_alive(0));
+        assert!(is_pid_alive(std::process::id()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::channel;

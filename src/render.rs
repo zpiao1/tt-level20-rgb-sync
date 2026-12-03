@@ -9,11 +9,14 @@
 //! Keeping the decorative zone dim also gives the keypress pulse - which only
 //! runs on the outer frame - room to brighten visibly, whatever the base colour.
 
-use crate::color::{Rgb, boost, hexcolor, scale};
+use crate::color::{Rgb, blend, boost, hexcolor, scale};
+use crate::energy::{EnergyPalette, sample_beam};
 use crate::leds;
 
 const KEY_GAIN: f64 = 1.5; // keys: compensate for opaque keycaps (capped at 255)
 const DECOR_GAIN: f64 = 0.5; // logo + light strips: bare LEDs, tone them down
+const SHIMMER_AMBIENT_DIM: f64 = 0.42; // dim resting accent outside beam so wave pops
+const DECOR_SHIMMER_GAIN: f64 = 0.95; // bare-strip beam peak stays softer than keys
 
 /// Pulse peak = DECOR_GAIN x (1 + PULSE_BOOST) = 1.25x the base colour.
 pub const PULSE_BOOST: f64 = 1.5;
@@ -31,17 +34,43 @@ pub fn describe(base: Rgb) -> String {
 /// A colour for every LED index (256 slots; only real indexes are sent).
 pub type Frame = [Rgb; 256];
 
-/// Pre-computed LED groups, so a 60 fps loop doesn't rebuild them per frame.
+/// Pre-computed LED groups and physical X coordinates for 30-60 fps rendering.
 pub struct Layout {
     keys: Vec<u8>,
     decorative: Vec<u8>,
     pub outer_frame: Vec<u8>,
+    x_pos: [f64; 256],
+}
+
+struct ZoneBeam<'a> {
+    base: Rgb,
+    palette: &'a EnergyPalette,
+    presence: f64,
+    phase_secs: f64,
+}
+
+fn shimmer_zone(
+    frame: &mut Frame,
+    indexes: &[u8],
+    x_pos: &[f64; 256],
+    base_gain: f64,
+    peak_gain: f64,
+    beam: &ZoneBeam<'_>,
+) {
+    let dim = 1.0 - (1.0 - SHIMMER_AMBIENT_DIM) * beam.presence;
+    let ambient = scale(beam.base, base_gain * dim);
+    for &i in indexes {
+        let idx = usize::from(i);
+        let (beam_rgb, intensity) = sample_beam(beam.palette, x_pos[idx], beam.phase_secs);
+        let lit = scale(beam_rgb, peak_gain);
+        frame[idx] = blend(ambient, lit, (intensity * beam.presence).clamp(0.0, 1.0));
+    }
 }
 
 impl Layout {
     pub fn new() -> Self {
         let (keys, decorative) = leds::zones();
-        Self { keys, decorative, outer_frame: leds::outer_frame() }
+        Self { keys, decorative, outer_frame: leds::outer_frame(), x_pos: leds::x_positions() }
     }
 
     /// Every LED's colour, pulse layered on the outer frame.
@@ -61,6 +90,70 @@ impl Layout {
             }
         }
         frame
+    }
+
+    /// Whole-keyboard left-to-right Energy shimmer layered beneath optional outer-frame pulse.
+    pub fn frame_for_shimmer(
+        &self,
+        base: Rgb,
+        pulse_level: f64,
+        boost_amount: f64,
+        palette: &EnergyPalette,
+        presence: f64,
+        phase_secs: f64,
+    ) -> Frame {
+        if presence <= 0.0 {
+            return self.frame_for(base, pulse_level, boost_amount);
+        }
+
+        let mut frame = [[0; 3]; 256];
+        let beam = ZoneBeam { base, palette, presence, phase_secs };
+        shimmer_zone(&mut frame, &self.keys, &self.x_pos, KEY_GAIN, KEY_GAIN, &beam);
+        shimmer_zone(&mut frame, &self.decorative, &self.x_pos, DECOR_GAIN, DECOR_SHIMMER_GAIN, &beam);
+
+        if pulse_level > 0.0 {
+            for &i in &self.outer_frame {
+                let idx = usize::from(i);
+                frame[idx] = boost(frame[idx], pulse_level, boost_amount);
+            }
+        }
+        frame
+    }
+}
+
+#[cfg(test)]
+mod shimmer_tests {
+    use super::*;
+
+    #[test]
+    fn zero_presence_matches_static_frame_for() {
+        let layout = Layout::new();
+        let pal = EnergyPalette::from_source([103, 80, 164]);
+        let base = [80, 160, 220];
+        assert_eq!(
+            layout.frame_for(base, 0.0, PULSE_BOOST),
+            layout.frame_for_shimmer(base, 0.0, PULSE_BOOST, &pal, 0.0, 0.9)
+        );
+        assert_eq!(
+            layout.frame_for(base, 0.6, PULSE_BOOST),
+            layout.frame_for_shimmer(base, 0.6, PULSE_BOOST, &pal, 0.0, 0.9)
+        );
+    }
+
+    #[test]
+    fn full_presence_varies_left_to_right_and_layers_reactive_pulse() {
+        let layout = Layout::new();
+        let pal = EnergyPalette::from_source([103, 80, 164]);
+        let base = [60, 120, 180];
+
+        // At 0.65s into the 2.4s cycle, left keys (0x00 at x=0.045) are lit while far-right numpad (0x46 at x=1.0) is ahead.
+        let calm = layout.frame_for_shimmer(base, 0.0, PULSE_BOOST, &pal, 1.0, 0.65);
+        assert_ne!(calm[0x00], calm[0x46]);
+
+        // Reactive pulse leaves interior keys alone while boosting outer_frame LEDs (e.g. 0xB1).
+        let pulsed = layout.frame_for_shimmer(base, 0.8, PULSE_BOOST, &pal, 1.0, 0.65);
+        assert_eq!(calm[0x00], pulsed[0x00]);
+        assert!(pulsed[0xB1].iter().sum::<u8>() >= calm[0xB1].iter().sum::<u8>());
     }
 }
 

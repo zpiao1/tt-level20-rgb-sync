@@ -12,7 +12,7 @@ $exe = "$env:USERPROFILE\.cargo\bin\tt-keyboard-sync.exe"
 $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\TT Keyboard Sync.lnk"
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
 $s.TargetPath = $exe
-$s.Arguments = "--reactive --log `"$dir\sync.log`""
+$s.Arguments = "--reactive --activity --log `"$dir\sync.log`""
 $s.WorkingDirectory = $dir
 $s.Save()
 Start-Process $lnk

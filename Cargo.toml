@@ -9,6 +9,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 hidapi = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
 material-colors = { version = "0.5", features = ["quantize"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -29,3 +30,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[build-dependencies]
+embed-resource = "3"
