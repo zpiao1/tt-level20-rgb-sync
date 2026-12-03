@@ -15,8 +15,6 @@ use crate::leds;
 
 const KEY_GAIN: f64 = 1.5; // keys: compensate for opaque keycaps (capped at 255)
 const DECOR_GAIN: f64 = 0.5; // logo + light strips: bare LEDs, tone them down
-const SHIMMER_AMBIENT_DIM: f64 = 0.38; // keep resting gap bright enough to read cleanly between waves
-const DECOR_SHIMMER_GAIN: f64 = 0.85; // bare-strip beam stays saturated without clipping white
 
 /// Pulse peak = DECOR_GAIN x (1 + PULSE_BOOST) = 1.25x the base colour.
 pub const PULSE_BOOST: f64 = 1.5;
@@ -49,21 +47,13 @@ struct ZoneBeam<'a> {
     phase_secs: f64,
 }
 
-fn shimmer_zone(
-    frame: &mut Frame,
-    indexes: &[u8],
-    x_pos: &[f64; 256],
-    base_gain: f64,
-    peak_gain: f64,
-    beam: &ZoneBeam<'_>,
-) {
-    let dim = 1.0 - (1.0 - SHIMMER_AMBIENT_DIM) * beam.presence;
-    let ambient = scale(beam.base, base_gain * dim);
+fn shimmer_zone(frame: &mut Frame, indexes: &[u8], x_pos: &[f64; 256], gain: f64, beam: &ZoneBeam<'_>) {
+    let resting = scale(beam.base, gain);
     for &i in indexes {
         let idx = usize::from(i);
         let (beam_rgb, intensity) = sample_beam(beam.palette, x_pos[idx], beam.phase_secs);
-        let lit = scale(beam_rgb, peak_gain);
-        frame[idx] = blend(ambient, lit, (intensity * beam.presence).clamp(0.0, 1.0));
+        let lit = scale(beam_rgb, gain);
+        frame[idx] = blend(resting, lit, (intensity * beam.presence).clamp(0.0, 1.0));
     }
 }
 
@@ -108,8 +98,8 @@ impl Layout {
 
         let mut frame = [[0; 3]; 256];
         let beam = ZoneBeam { base, palette, presence, phase_secs };
-        shimmer_zone(&mut frame, &self.keys, &self.x_pos, KEY_GAIN, KEY_GAIN, &beam);
-        shimmer_zone(&mut frame, &self.decorative, &self.x_pos, DECOR_GAIN, DECOR_SHIMMER_GAIN, &beam);
+        shimmer_zone(&mut frame, &self.keys, &self.x_pos, KEY_GAIN, &beam);
+        shimmer_zone(&mut frame, &self.decorative, &self.x_pos, DECOR_GAIN, &beam);
 
         if pulse_level > 0.0 {
             for &i in &self.outer_frame {
@@ -150,6 +140,7 @@ mod shimmer_tests {
         let calm = layout.frame_for_shimmer(base, 0.0, PULSE_BOOST, &pal, 1.0, 0.35);
         assert_ne!(calm[0x00], calm[0x28]);
         assert_ne!(calm[0xB2], calm[0x28]);
+        assert_eq!(calm[0x28], layout.frame_for(base, 0.0, PULSE_BOOST)[0x28]);
 
         // Reactive pulse leaves keys/logos alone while boosting outer_frame LEDs (e.g. 0xA0).
         let pulsed = layout.frame_for_shimmer(base, 0.8, PULSE_BOOST, &pal, 1.0, 0.35);
