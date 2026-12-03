@@ -1,9 +1,10 @@
 //! Whole-keyboard AI-era "Spectrum Shift" Energy shimmer effect.
 //!
 //! Mirrors T3 Code's `"Thinking"` `live-tool-shine` wave: a `2.4s` directional
-//! beam (`cubic-bezier(0.35, 0.0, 0.25, 1.0)`) sweeping left-to-right across all
-//! 156 physical LEDs through an HCT-derived `energy-3 -> energy-1 -> energy-2`
-//! spectrum when any agent or workflow is active.
+//! ribbon (`cubic-bezier(0.35, 0.0, 0.25, 1.0)`) sweeping left-to-right across
+//! all 156 physical LEDs through a deeply saturated tri-color
+//! `energy-3 -> energy-1 -> energy-2` Material Expressive spectrum when any
+//! agent or workflow is active.
 
 use std::time::{Duration, Instant};
 
@@ -12,27 +13,37 @@ use material_colors::dynamic_color::{Platform, SpecVersion};
 use material_colors::hct::Hct;
 use material_colors::scheme::variant::SchemeExpressive;
 
-use crate::color::{Rgb, blend, ease, normalize_for_leds};
+use crate::color::{Rgb, blend, ease, hsv_to_rgb, round_channel, to_hsv};
 
 pub const CYCLE_SECS: f64 = 2.4;
 const RAMP_IN_SECS: f64 = 0.35;
 const RAMP_OUT_SECS: f64 = 0.50;
 
-const BEAM_START_X: f64 = -0.30;
-const BEAM_SPAN_X: f64 = 1.65;
+const BEAM_START_X: f64 = -0.18;
+const BEAM_SPAN_X: f64 = 2.04;
 const FRONT_WIDTH: f64 = 0.14;
-const CORE_TAIL_WIDTH: f64 = 0.22;
-const TOTAL_TAIL_WIDTH: f64 = 0.62;
+const E2_TO_E1_END: f64 = 0.28;
+const E1_TO_E3_END: f64 = 0.60;
+const TAIL_END: f64 = 0.86;
 
-/// Shift hue into a luminous neighbor spectrum (matches `t3_code.rs` in m3-terminal-theme).
-pub fn hue_shift_luminous(hue: f64) -> f64 {
-    let h = hue.rem_euclid(360.0);
-    if (40.0..185.0).contains(&h) { (h + 28.0).rem_euclid(360.0) } else { (h - 34.0).rem_euclid(360.0) }
+/// Rotate `primary_deg` `60°` away from `tertiary_deg` along the opposite HSV circle arc
+/// so `e3`, `e1`, and `e2` always span three vivid, distinct hues on physical LEDs.
+pub fn hue_shift_opposite(primary_deg: f64, tertiary_deg: f64) -> f64 {
+    let delta = (tertiary_deg - primary_deg + 180.0).rem_euclid(360.0) - 180.0;
+    let shifted = if delta < 0.0 { primary_deg + 60.0 } else { primary_deg - 60.0 };
+    shifted.rem_euclid(360.0)
 }
 
-fn hct_to_led_rgb(hue: f64, chroma: f64, tone: f64) -> Rgb {
-    let mc = McRgb::from(Hct::from(hue, chroma, tone));
-    normalize_for_leds([mc.red, mc.green, mc.blue])
+/// Convert a perceptual HCT hue into a vivid, zero-white-floor LED RGB colour.
+fn vivid_led_from_hct(hue: f64, min_sat: f64, value: f64) -> Rgb {
+    let mc = McRgb::from(Hct::from(hue, 120.0, 65.0));
+    let (h, s, _) = to_hsv([mc.red, mc.green, mc.blue]);
+    vivid_led_from_hsv(h * 360.0, s.max(min_sat), value)
+}
+
+fn vivid_led_from_hsv(hue_deg: f64, sat: f64, value: f64) -> Rgb {
+    let (r, g, b) = hsv_to_rgb(hue_deg.rem_euclid(360.0) / 360.0, sat, value);
+    [r, g, b].map(|c| round_channel(c * 255.0))
 }
 
 /// Three-stop Material Expressive Energy palette derived from a source seed colour.
@@ -40,29 +51,26 @@ fn hct_to_led_rgb(hue: f64, chroma: f64, tone: f64) -> Rgb {
 pub struct EnergyPalette {
     /// Primary energy body.
     pub e1: Rgb,
-    /// Luminous hue-shifted wavefront peak.
+    /// Leading hue-shifted wavefront crest.
     pub e2: Rgb,
-    /// Diffused tertiary trailing spectrum.
+    /// Trailing tertiary spectrum stop.
     pub e3: Rgb,
 }
 
 impl EnergyPalette {
-    /// Derive Energy stops using `SchemeExpressive` (`SpecVersion::Spec2025`, dark phone spec).
+    /// Derive vivid LED Energy stops using `SchemeExpressive` (`SpecVersion::Spec2025`, dark phone spec).
     pub fn from_source(source: Rgb) -> Self {
         let seed = Hct::new(McRgb::new(source[0], source[1], source[2]));
         let scheme = SchemeExpressive::with_spec(seed, true, Some(0.0), SpecVersion::Spec2025, Platform::Phone).scheme;
-        let primary = Hct::new(scheme.primary());
-        let tertiary = Hct::new(scheme.tertiary());
+        let p_h = Hct::new(scheme.primary()).get_hue();
+        let t_h = Hct::new(scheme.tertiary()).get_hue();
 
-        let (p_h, p_c) = (primary.get_hue(), primary.get_chroma());
-        let (t_h, t_c) = (tertiary.get_hue(), tertiary.get_chroma());
-        let shifted_h = hue_shift_luminous(p_h);
-
-        let e1 = hct_to_led_rgb(p_h, p_c.clamp(54.0, 96.0), 68.0);
-        let e2_base = hct_to_led_rgb(shifted_h, (p_c * 1.25).clamp(62.0, 108.0), 80.0);
-        // Slightly lift the wavefront peak toward white so it glows hotter than the body.
-        let e2 = blend(e2_base, [255, 255, 255], 0.18);
-        let e3 = hct_to_led_rgb(t_h, t_c.clamp(54.0, 96.0), 64.0);
+        let e1 = vivid_led_from_hct(p_h, 0.92, 0.88);
+        let e3 = vivid_led_from_hct(t_h, 0.94, 0.94);
+        let e1_deg = to_hsv(e1).0 * 360.0;
+        let e3_deg = to_hsv(e3).0 * 360.0;
+        let e2_deg = hue_shift_opposite(e1_deg, e3_deg);
+        let e2 = vivid_led_from_hsv(e2_deg, 0.96, 1.00);
         Self { e1, e2, e3 }
     }
 
@@ -111,7 +119,7 @@ pub fn cubic_bezier_035_0_025_1(x: f64) -> f64 {
     s * s * (3.0 - 2.0 * s)
 }
 
-/// Sample the directional shimmer beam at physical horizontal position `x` (`0.0..=1.0`)
+/// Sample the directional shimmer ribbon at physical horizontal position `x` (`0.0..=1.0`)
 /// and elapsed time `phase_secs`. Returns `(beam_rgb, beam_intensity)` with intensity in `0.0..=1.0`.
 pub fn sample_beam(palette: &EnergyPalette, x: f64, phase_secs: f64) -> (Rgb, f64) {
     let cycle_pos = (phase_secs / CYCLE_SECS).rem_euclid(1.0);
@@ -119,23 +127,24 @@ pub fn sample_beam(palette: &EnergyPalette, x: f64, phase_secs: f64) -> (Rgb, f6
     let peak = BEAM_START_X + BEAM_SPAN_X * eased;
     let d = peak - x;
 
-    if d < -FRONT_WIDTH || d >= TOTAL_TAIL_WIDTH {
+    if d < -FRONT_WIDTH || d >= TAIL_END {
         return (palette.e3, 0.0);
     }
     if d < 0.0 {
-        // Crisp leading front ahead of peak: smooth rapid rise into luminous e2.
         let u = ease((1.0 + d / FRONT_WIDTH).clamp(0.0, 1.0));
-        return (blend(palette.e1, palette.e2, u), u);
+        return (palette.e2, u);
     }
-    if d < CORE_TAIL_WIDTH {
-        // Peak -> primary body directly behind wavefront.
-        let u = ease((d / CORE_TAIL_WIDTH).clamp(0.0, 1.0));
-        return (blend(palette.e2, palette.e1, u), 1.0 - 0.15 * u);
+    if d < E2_TO_E1_END {
+        let u = ease((d / E2_TO_E1_END).clamp(0.0, 1.0));
+        return (blend(palette.e2, palette.e1, u), 1.0);
+    }
+    if d < E1_TO_E3_END {
+        let u = ease(((d - E2_TO_E1_END) / (E1_TO_E3_END - E2_TO_E1_END)).clamp(0.0, 1.0));
+        return (blend(palette.e1, palette.e3, u), 1.0);
     }
 
-    // Diffused multi-hue trailing tail fading out through tertiary e3.
-    let u = ease(((d - CORE_TAIL_WIDTH) / (TOTAL_TAIL_WIDTH - CORE_TAIL_WIDTH)).clamp(0.0, 1.0));
-    (blend(palette.e1, palette.e3, u), 0.85 * (1.0 - u))
+    let u = ease(((d - E1_TO_E3_END) / (TAIL_END - E1_TO_E3_END)).clamp(0.0, 1.0));
+    (palette.e3, 1.0 - u)
 }
 
 /// Smoothly ramps shimmer presence in (`0.35s`) when busy starts and out (`0.50s`) when idle resumes.
@@ -197,22 +206,40 @@ impl ShimmerState {
 mod tests {
     use super::*;
 
-    #[test]
-    fn hue_shift_matches_t3_code_rule() {
-        assert!((hue_shift_luminous(100.0) - 128.0).abs() < 1e-9);
-        assert!((hue_shift_luminous(40.0) - 68.0).abs() < 1e-9);
-        assert!((hue_shift_luminous(185.0) - 151.0).abs() < 1e-9);
-        assert!((hue_shift_luminous(10.0) - 336.0).abs() < 1e-9);
+    fn circular_hue_gap_deg(a: Rgb, b: Rgb) -> f64 {
+        let ha = to_hsv(a).0 * 360.0;
+        let hb = to_hsv(b).0 * 360.0;
+        let diff = (ha - hb).abs().rem_euclid(360.0);
+        diff.min(360.0 - diff)
     }
 
     #[test]
-    fn energy_palette_produces_distinct_non_black_stops() {
-        let pal = EnergyPalette::from_source([103, 80, 164]);
-        assert_ne!(pal.e1, [0, 0, 0]);
-        assert_ne!(pal.e2, [0, 0, 0]);
-        assert_ne!(pal.e3, [0, 0, 0]);
-        assert_ne!(pal.e1, pal.e2);
-        assert_ne!(pal.e1, pal.e3);
+    fn hue_shift_opposite_moves_away_from_tertiary() {
+        // Tertiary is clockwise (-60 deg) of primary -> shifts +60 deg counter-clockwise.
+        assert!((hue_shift_opposite(160.0, 100.0) - 220.0).abs() < 1e-9);
+        // Tertiary is counter-clockwise (+70 deg) of primary -> shifts -60 deg clockwise.
+        assert!((hue_shift_opposite(100.0, 170.0) - 40.0).abs() < 1e-9);
+        // Wrap-around across 0/360: tertiary at 350 is -20 deg from 10 -> shifts +60 to 70.
+        assert!((hue_shift_opposite(10.0, 350.0) - 70.0).abs() < 1e-9);
+        // Wrap-around: tertiary at 20 is +30 deg from 350 -> shifts -60 to 290.
+        assert!((hue_shift_opposite(350.0, 20.0) - 290.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn energy_palette_stops_are_saturated_and_distinct_on_accents() {
+        for seed in [[0x3D, 0x80, 0x6F], [0x54, 0x79, 0x93], [0xAE, 0x5F, 0x42]] {
+            let pal = EnergyPalette::from_source(seed);
+            for stop in [pal.e1, pal.e2, pal.e3] {
+                let (_, s, _) = to_hsv(stop);
+                assert!(s >= 0.88, "stop {stop:?} for seed {seed:?} too washed out (s={s:.3})");
+            }
+            let d12 = circular_hue_gap_deg(pal.e1, pal.e2);
+            let d13 = circular_hue_gap_deg(pal.e1, pal.e3);
+            let d23 = circular_hue_gap_deg(pal.e2, pal.e3);
+            assert!(d12 >= 50.0, "seed {seed:?}: e1-e2 gap {d12:.1}deg < 50deg ({:?} vs {:?})", pal.e1, pal.e2);
+            assert!(d13 >= 50.0, "seed {seed:?}: e1-e3 gap {d13:.1}deg < 50deg ({:?} vs {:?})", pal.e1, pal.e3);
+            assert!(d23 >= 50.0, "seed {seed:?}: e2-e3 gap {d23:.1}deg < 50deg ({:?} vs {:?})", pal.e2, pal.e3);
+        }
     }
 
     #[test]
@@ -226,17 +253,30 @@ mod tests {
     }
 
     #[test]
-    fn sample_beam_sweeps_left_to_right() {
-        let pal = EnergyPalette::from_source([0, 140, 220]);
-        // Near start of cycle, left LED is lit while far-right LED is ahead of the beam.
-        let (_, left_early) = sample_beam(&pal, 0.05, 0.55);
-        let (_, right_early) = sample_beam(&pal, 0.95, 0.55);
-        assert!(left_early > 0.1 && right_early == 0.0, "left={left_early} right={right_early}");
+    fn sample_beam_hits_all_three_stops_at_full_intensity_simultaneously() {
+        let pal = EnergyPalette::from_source([0x3D, 0x80, 0x6F]);
+        // Pick a phase near mid-sweep and verify peak ~0.88 holds e3 (left), e1 (mid), e2 (right) all at 1.0.
+        let phase_secs = (0..240)
+            .map(|i| f64::from(i) * 0.01)
+            .find(|&p| {
+                let eased = cubic_bezier_035_0_025_1((p / CYCLE_SECS).rem_euclid(1.0));
+                (BEAM_START_X + BEAM_SPAN_X * eased - 0.88).abs() < 0.03
+            })
+            .expect("phase reaching peak ~0.88 exists");
 
-        // Later in cycle, right LED receives the peak while left has trailed off.
-        let (_, left_late) = sample_beam(&pal, 0.05, 1.55);
-        let (_, right_late) = sample_beam(&pal, 0.95, 1.55);
-        assert!(right_late > left_late, "left={left_late} right={right_late}");
+        let eased = cubic_bezier_035_0_025_1((phase_secs / CYCLE_SECS).rem_euclid(1.0));
+        let peak = BEAM_START_X + BEAM_SPAN_X * eased;
+
+        let (c_e2, i_e2) = sample_beam(&pal, peak - 0.0, phase_secs);
+        let (c_e1, i_e1) = sample_beam(&pal, peak - E2_TO_E1_END, phase_secs);
+        let (c_e3, i_e3) = sample_beam(&pal, peak - E1_TO_E3_END, phase_secs);
+
+        assert_eq!(i_e2, 1.0);
+        assert_eq!(i_e1, 1.0);
+        assert_eq!(i_e3, 1.0);
+        assert_eq!(c_e2, pal.e2);
+        assert_eq!(c_e1, pal.e1);
+        assert_eq!(c_e3, pal.e3);
     }
 
     #[test]

@@ -415,7 +415,16 @@ fn run(args: &Args) -> i32 {
                     shimmer.set_busy(busy, frame_start);
                     if busy != last_busy {
                         last_busy = busy;
-                        log.line(if busy { "activity -> Energy shimmer" } else { "activity -> idle" });
+                        if busy {
+                            log.line(&format!(
+                                "activity -> Energy shimmer ({} -> {} -> {})",
+                                hexcolor(energy_shown.e3),
+                                hexcolor(energy_shown.e1),
+                                hexcolor(energy_shown.e2),
+                            ));
+                        } else {
+                            log.line("activity -> idle");
+                        }
                     }
                 }
             }

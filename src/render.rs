@@ -15,8 +15,8 @@ use crate::leds;
 
 const KEY_GAIN: f64 = 1.5; // keys: compensate for opaque keycaps (capped at 255)
 const DECOR_GAIN: f64 = 0.5; // logo + light strips: bare LEDs, tone them down
-const SHIMMER_AMBIENT_DIM: f64 = 0.42; // dim resting accent outside beam so wave pops
-const DECOR_SHIMMER_GAIN: f64 = 0.95; // bare-strip beam peak stays softer than keys
+const SHIMMER_AMBIENT_DIM: f64 = 0.26; // dim resting accent outside beam so tri-color wave pops
+const DECOR_SHIMMER_GAIN: f64 = 0.85; // bare-strip beam stays saturated without clipping white
 
 /// Pulse peak = DECOR_GAIN x (1 + PULSE_BOOST) = 1.25x the base colour.
 pub const PULSE_BOOST: f64 = 1.5;

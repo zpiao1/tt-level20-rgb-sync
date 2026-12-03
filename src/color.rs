@@ -21,12 +21,12 @@ const MIN_SATURATION: f64 = 0.45; // below this LEDs look washed out / whitish
 const MIN_VALUE: f64 = 0.55; // below this LEDs look dim and muddy
 
 /// Python's round() to an int: half to even.
-fn round_channel(x: f64) -> u8 {
+pub(crate) fn round_channel(x: f64) -> u8 {
     x.round_ties_even() as u8
 }
 
 /// (r, g, b) in 0-255 -> (h, s, v) in 0-1, as colorsys.rgb_to_hsv.
-fn to_hsv(rgb: Rgb) -> (f64, f64, f64) {
+pub(crate) fn to_hsv(rgb: Rgb) -> (f64, f64, f64) {
     let [r, g, b] = rgb.map(|c| f64::from(c) / 255.0);
     let maxc = r.max(g).max(b);
     let minc = r.min(g).min(b);
@@ -48,7 +48,7 @@ fn to_hsv(rgb: Rgb) -> (f64, f64, f64) {
 }
 
 /// colorsys.hsv_to_rgb, channels in 0-1.
-fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (f64, f64, f64) {
+pub(crate) fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (f64, f64, f64) {
     if s == 0.0 {
         return (v, v, v);
     }
