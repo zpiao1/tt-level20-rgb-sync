@@ -19,12 +19,12 @@ pub const CYCLE_SECS: f64 = 2.4;
 const RAMP_IN_SECS: f64 = 0.35;
 const RAMP_OUT_SECS: f64 = 0.50;
 
-const BEAM_START_X: f64 = -0.18;
-const BEAM_SPAN_X: f64 = 2.04;
-const FRONT_WIDTH: f64 = 0.14;
+// Periodic wrap span leaves a brief (~0.30) resting gap so the whole keyboard is never dark.
+const WRAP_SPAN: f64 = 1.30;
+const FRONT_WIDTH: f64 = 0.16;
 const E2_TO_E1_END: f64 = 0.28;
-const E1_TO_E3_END: f64 = 0.60;
-const TAIL_END: f64 = 0.86;
+const E1_TO_E3_END: f64 = 0.58;
+const TAIL_END: f64 = 0.84;
 
 /// Rotate `primary_deg` `60°` away from `tertiary_deg` along the opposite HSV circle arc
 /// so `e3`, `e1`, and `e2` always span three vivid, distinct hues on physical LEDs.
@@ -80,52 +80,15 @@ impl EnergyPalette {
     }
 }
 
-/// Evaluate CSS `cubic-bezier(0.35, 0.0, 0.25, 1.0)` at normalized progress `x` (`0.0..=1.0`).
-pub fn cubic_bezier_035_0_025_1(x: f64) -> f64 {
-    let x = x.clamp(0.0, 1.0);
-    if x <= 0.0 {
-        return 0.0;
-    }
-    if x >= 1.0 {
-        return 1.0;
-    }
-
-    const X1: f64 = 0.35;
-    const X2: f64 = 0.25;
-
-    let sample_x = |s: f64| -> f64 {
-        let inv = 1.0 - s;
-        3.0 * inv * inv * s * X1 + 3.0 * inv * s * s * X2 + s * s * s
-    };
-    let sample_dx = |s: f64| -> f64 {
-        let inv = 1.0 - s;
-        3.0 * inv * inv * X1 + 6.0 * inv * s * (X2 - X1) + 3.0 * s * s * (1.0 - X2)
-    };
-
-    let mut s = x;
-    for _ in 0..8 {
-        let err = sample_x(s) - x;
-        if err.abs() < 1e-7 {
-            break;
-        }
-        let dx = sample_dx(s);
-        if dx.abs() < 1e-7 {
-            break;
-        }
-        s = (s - err / dx).clamp(0.0, 1.0);
-    }
-
-    // y1 = 0.0, y2 = 1.0 simplifies Y(s) to 3*(1-s)*s^2 + s^3 = s^2 * (3 - 2*s).
-    s * s * (3.0 - 2.0 * s)
-}
-
-/// Sample the directional shimmer ribbon at physical horizontal position `x` (`0.0..=1.0`)
+/// Sample the seamless periodic shimmer ribbon at physical horizontal position `x` (`0.0..=1.0`)
 /// and elapsed time `phase_secs`. Returns `(beam_rgb, beam_intensity)` with intensity in `0.0..=1.0`.
 pub fn sample_beam(palette: &EnergyPalette, x: f64, phase_secs: f64) -> (Rgb, f64) {
     let cycle_pos = (phase_secs / CYCLE_SECS).rem_euclid(1.0);
-    let eased = cubic_bezier_035_0_025_1(cycle_pos);
-    let peak = BEAM_START_X + BEAM_SPAN_X * eased;
-    let d = peak - x;
+    let peak = cycle_pos * WRAP_SPAN;
+    let mut d = (peak - x).rem_euclid(WRAP_SPAN);
+    if d >= WRAP_SPAN - FRONT_WIDTH {
+        d -= WRAP_SPAN;
+    }
 
     if d < -FRONT_WIDTH || d >= TAIL_END {
         return (palette.e3, 0.0);
@@ -243,31 +206,12 @@ mod tests {
     }
 
     #[test]
-    fn bezier_endpoints_and_monotonicity() {
-        assert_eq!(cubic_bezier_035_0_025_1(0.0), 0.0);
-        assert_eq!(cubic_bezier_035_0_025_1(1.0), 1.0);
-        let mid = cubic_bezier_035_0_025_1(0.5);
-        assert!(mid > 0.5, "fast mid-sweep should be ahead of linear: {mid}");
-        assert!(cubic_bezier_035_0_025_1(0.25) < mid);
-        assert!(mid < cubic_bezier_035_0_025_1(0.75));
-    }
-
-    #[test]
     fn sample_beam_hits_all_three_stops_at_full_intensity_simultaneously() {
         let pal = EnergyPalette::from_source([0x3D, 0x80, 0x6F]);
-        // Pick a phase near mid-sweep and verify peak ~0.88 holds e3 (left), e1 (mid), e2 (right) all at 1.0.
-        let phase_secs = (0..240)
-            .map(|i| f64::from(i) * 0.01)
-            .find(|&p| {
-                let eased = cubic_bezier_035_0_025_1((p / CYCLE_SECS).rem_euclid(1.0));
-                (BEAM_START_X + BEAM_SPAN_X * eased - 0.88).abs() < 0.03
-            })
-            .expect("phase reaching peak ~0.88 exists");
+        let peak = 0.86;
+        let phase_secs = (peak / WRAP_SPAN) * CYCLE_SECS;
 
-        let eased = cubic_bezier_035_0_025_1((phase_secs / CYCLE_SECS).rem_euclid(1.0));
-        let peak = BEAM_START_X + BEAM_SPAN_X * eased;
-
-        let (c_e2, i_e2) = sample_beam(&pal, peak - 0.0, phase_secs);
+        let (c_e2, i_e2) = sample_beam(&pal, peak, phase_secs);
         let (c_e1, i_e1) = sample_beam(&pal, peak - E2_TO_E1_END, phase_secs);
         let (c_e3, i_e3) = sample_beam(&pal, peak - E1_TO_E3_END, phase_secs);
 
@@ -277,6 +221,22 @@ mod tests {
         assert_eq!(c_e2, pal.e2);
         assert_eq!(c_e1, pal.e1);
         assert_eq!(c_e3, pal.e3);
+    }
+
+    #[test]
+    fn sample_beam_is_seamless_and_never_dims_whole_keyboard() {
+        let pal = EnergyPalette::from_source([0x54, 0x79, 0x93]);
+        for step in 0..48 {
+            let phase = CYCLE_SECS * f64::from(step) / 48.0;
+            let has_full = (0..=20).any(|k| sample_beam(&pal, f64::from(k) * 0.05, phase).1 == 1.0);
+            assert!(has_full, "whole keyboard lacked a 1.0 peak at phase {phase:.3}s");
+        }
+        for k in 0..=20 {
+            let x = f64::from(k) * 0.05;
+            let (_, i_start) = sample_beam(&pal, x, 0.0);
+            let (_, i_wrap) = sample_beam(&pal, x, CYCLE_SECS - 1e-4);
+            assert!((i_start - i_wrap).abs() < 0.01, "seam jump at x={x}: {i_start} vs {i_wrap}");
+        }
     }
 
     #[test]

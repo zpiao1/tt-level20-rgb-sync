@@ -81,8 +81,9 @@ const LED_X_PAIRS: [(u8, f64); 156] = [
     (0x93, 0.947), (0x94, 0.894), (0x95, 0.841), (0x96, 0.788), (0x97, 0.735), (0x98, 1.000),
     (0x99, 1.000), (0x9A, 1.000), (0x9F, 1.000), (0xA0, 0.045), (0xA1, 0.045), (0xA2, 0.045),
     (0xA3, 0.045), (0xA6, 1.000), (0xA7, 1.000), (0xA8, 0.258), (0xA9, 0.205), (0xAA, 0.152),
-    (0xAB, 0.098), (0xAC, 0.045), (0xAD, 0.045), (0xAE, 0.045), (0xAF, 0.045), (0xB1, 0.000),
-    (0xB2, 0.682), (0xB3, 0.523), (0xB4, 0.470), (0xB5, 0.417), (0xB6, 0.364), (0xB7, 0.311),
+    (0xAB, 0.098), (0xAC, 0.045), (0xAD, 0.045), (0xAE, 0.045), (0xAF, 0.045), (0xB1, 0.045),
+    // Hardware testing showed `0xB2` is the top-left TT logo directly above Esc (`0x60`), swapped from SignalRGB.
+    (0xB2, 0.045), (0xB3, 0.523), (0xB4, 0.470), (0xB5, 0.417), (0xB6, 0.364), (0xB7, 0.311),
 ];
 
 /// Normalized horizontal coordinate (`0.0` = leftmost edge, `1.0` = rightmost edge)
@@ -112,6 +113,7 @@ mod tests {
         assert_eq!(mapped, expected, "LED_X_PAIRS must match all_indexes() 1:1");
 
         let table = x_positions();
+        assert!((table[0xB2] - table[0x60]).abs() < f64::EPSILON, "TT logo 0xB2 must align with Esc 0x60");
         for &(idx, x) in &LED_X_PAIRS {
             assert!((table[usize::from(idx)] - x).abs() < f64::EPSILON);
         }

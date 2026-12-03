@@ -15,7 +15,7 @@ use crate::leds;
 
 const KEY_GAIN: f64 = 1.5; // keys: compensate for opaque keycaps (capped at 255)
 const DECOR_GAIN: f64 = 0.5; // logo + light strips: bare LEDs, tone them down
-const SHIMMER_AMBIENT_DIM: f64 = 0.26; // dim resting accent outside beam so tri-color wave pops
+const SHIMMER_AMBIENT_DIM: f64 = 0.38; // keep resting gap bright enough to read cleanly between waves
 const DECOR_SHIMMER_GAIN: f64 = 0.85; // bare-strip beam stays saturated without clipping white
 
 /// Pulse peak = DECOR_GAIN x (1 + PULSE_BOOST) = 1.25x the base colour.
@@ -146,14 +146,19 @@ mod shimmer_tests {
         let pal = EnergyPalette::from_source([103, 80, 164]);
         let base = [60, 120, 180];
 
-        // At 0.65s into the 2.4s cycle, left keys (0x00 at x=0.045) are lit while far-right numpad (0x46 at x=1.0) is ahead.
-        let calm = layout.frame_for_shimmer(base, 0.0, PULSE_BOOST, &pal, 1.0, 0.65);
-        assert_ne!(calm[0x00], calm[0x46]);
+        // At 0.35s (peak = 0.190), left edge (0x00/0x60/0xB2 at x=0.045) is lit while center (0x28 at x=0.500) is in gap.
+        let calm = layout.frame_for_shimmer(base, 0.0, PULSE_BOOST, &pal, 1.0, 0.35);
+        assert_ne!(calm[0x00], calm[0x28]);
+        assert_ne!(calm[0xB2], calm[0x28]);
 
-        // Reactive pulse leaves interior keys alone while boosting outer_frame LEDs (e.g. 0xB1).
-        let pulsed = layout.frame_for_shimmer(base, 0.8, PULSE_BOOST, &pal, 1.0, 0.65);
+        // Reactive pulse leaves keys/logos alone while boosting outer_frame LEDs (e.g. 0xA0).
+        let pulsed = layout.frame_for_shimmer(base, 0.8, PULSE_BOOST, &pal, 1.0, 0.35);
         assert_eq!(calm[0x00], pulsed[0x00]);
-        assert!(pulsed[0xB1].iter().sum::<u8>() >= calm[0xB1].iter().sum::<u8>());
+        assert_eq!(calm[0xB2], pulsed[0xB2]);
+        assert!(
+            pulsed[0xA0].iter().map(|&c| u16::from(c)).sum::<u16>()
+                > calm[0xA0].iter().map(|&c| u16::from(c)).sum::<u16>()
+        );
     }
 }
 
