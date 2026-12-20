@@ -6,7 +6,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use rusqlite::{Connection, OpenFlags};
@@ -17,6 +17,7 @@ const STALE_MARKER_AGE: Duration = Duration::from_secs(15 * 60);
 const STALE_RUN_HOURS: i64 = 2;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(200);
+const SQLITE_SAFETY_RECHECK: Duration = Duration::from_secs(2);
 
 /// Directory holding `.busy` marker files (`%LOCALAPPDATA%\tt-keyboard-sync\activity`).
 pub fn activity_dir() -> PathBuf {
@@ -142,9 +143,65 @@ fn wal_path_for(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn shm_path_for(db_path: &Path) -> PathBuf {
+    let mut os = OsString::from(db_path.as_os_str());
+    os.push("-shm");
+    PathBuf::from(os)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WalStamp {
+    db_mtime: Option<SystemTime>,
+    wal_len: u64,
+    wal_mtime: Option<SystemTime>,
+}
+
+struct T3Probe {
+    db_path: Option<PathBuf>,
+    last_stamp: Option<WalStamp>,
+    last_busy: bool,
+    last_query: Option<Instant>,
+}
+
+impl T3Probe {
+    fn new(db_path: Option<PathBuf>) -> Self {
+        Self { db_path, last_stamp: None, last_busy: false, last_query: None }
+    }
+
+    fn is_busy(&mut self, now: Instant) -> bool {
+        let Some(db) = self.db_path.as_deref() else {
+            return false;
+        };
+        let wal_meta = fs::metadata(wal_path_for(db)).ok();
+        let wal_len = wal_meta.as_ref().map_or(0, fs::Metadata::len);
+        if !db.is_file() || !shm_path_for(db).is_file() || wal_len == 0 {
+            self.last_stamp = None;
+            self.last_busy = false;
+            self.last_query = None;
+            return false;
+        }
+        let stamp = WalStamp {
+            db_mtime: fs::metadata(db).ok().and_then(|m| m.modified().ok()),
+            wal_len,
+            wal_mtime: wal_meta.and_then(|m| m.modified().ok()),
+        };
+        if self.last_stamp == Some(stamp)
+            && self.last_query.is_some_and(|t| now.saturating_duration_since(t) < SQLITE_SAFETY_RECHECK)
+        {
+            return self.last_busy;
+        }
+        let busy = t3_code_busy(db);
+        self.last_stamp = Some(stamp);
+        self.last_busy = busy;
+        self.last_query = Some(now);
+        busy
+    }
+}
+
 /// Returns `true` when T3 Code has an active WAL journal and at least one live run, subagent, or workflow.
 pub fn t3_code_busy(db_path: &Path) -> bool {
-    if !db_path.is_file() {
+    // Require `-shm` so opening read-only never creates/unlinks `-shm` on an orphaned WAL when T3 Code is closed.
+    if !db_path.is_file() || !shm_path_for(db_path).is_file() {
         return false;
     }
     let wal_len = fs::metadata(wal_path_for(db_path)).map(|m| m.len()).unwrap_or(0);
@@ -179,13 +236,6 @@ pub fn t3_code_busy(db_path: &Path) -> bool {
     false
 }
 
-/// Evaluate combined activity state across hook/CLI markers and T3 Code SQLite runs.
-pub fn is_busy(marker_dir: &Path, t3_db: Option<&Path>) -> bool {
-    let marker_active = has_active_markers(marker_dir, SystemTime::now(), STALE_MARKER_AGE);
-    let t3_active = t3_db.is_some_and(t3_code_busy);
-    marker_active || t3_active
-}
-
 /// Spawn background watchers that emit edges via `notify` whenever activity starts or stops.
 pub fn spawn_watcher(notify: Box<dyn Fn(bool) + Send>) {
     let marker_dir = activity_dir();
@@ -202,13 +252,22 @@ pub fn spawn_watcher(notify: Box<dyn Fn(bool) + Send>) {
     }
 
     std::thread::spawn(move || {
-        let mut last = is_busy(&marker_dir, t3_db.as_deref());
+        let mut probe = T3Probe::new(t3_db);
+        let mut last_check = Instant::now();
+        let mut last =
+            has_active_markers(&marker_dir, SystemTime::now(), STALE_MARKER_AGE) || probe.is_busy(last_check);
         notify(last);
         loop {
             let _ = wake_rx.recv_timeout(POLL_INTERVAL);
+            let wait = POLL_INTERVAL.saturating_sub(last_check.elapsed());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
             // Coalesce rapid bursts of filesystem writes (e.g. SQLite WAL frames).
             while wake_rx.try_recv().is_ok() {}
-            let now_busy = is_busy(&marker_dir, t3_db.as_deref());
+            last_check = Instant::now();
+            let now_busy =
+                has_active_markers(&marker_dir, SystemTime::now(), STALE_MARKER_AGE) || probe.is_busy(last_check);
             if now_busy != last {
                 last = now_busy;
                 notify(now_busy);
@@ -332,5 +391,114 @@ mod tests {
         )
         .unwrap();
         assert!(t3_code_busy(&db));
+    }
+
+    #[test]
+    fn t3_code_busy_skips_orphaned_wal_without_shm() {
+        let dir = TempDir::new("orphan_wal");
+        let db = dir.0.join("statev2.sqlite");
+        let wal = wal_path_for(&db);
+        let shm = shm_path_for(&db);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE orchestration_v2_projection_runs (
+                 run_id TEXT PRIMARY KEY,
+                 status TEXT NOT NULL,
+                 requested_at TEXT NOT NULL,
+                 completed_at TEXT
+             );
+             CREATE TABLE orchestration_v2_projection_subagents (
+                 subagent_id TEXT PRIMARY KEY,
+                 status TEXT NOT NULL,
+                 started_at TEXT NOT NULL,
+                 completed_at TEXT
+             );
+             CREATE TABLE workflow_runs (
+                 run_id TEXT PRIMARY KEY,
+                 status TEXT NOT NULL,
+                 started_at TEXT NOT NULL,
+                 ended_at TEXT
+             );",
+        )
+        .unwrap();
+        let fresh = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs (run_id, status, requested_at, completed_at) VALUES (?1, ?2, \
+             ?3, NULL)",
+            ["r1", "running", &fresh],
+        )
+        .unwrap();
+        let saved_wal = fs::read(&wal).expect("WAL file should exist while connection is open");
+        assert!(!saved_wal.is_empty());
+        drop(conn);
+
+        // Simulate an uncheckpointed orphaned WAL left behind with no live `-shm`.
+        let _ = fs::remove_file(&shm);
+        fs::write(&wal, &saved_wal).unwrap();
+        assert!(!shm.exists());
+
+        assert!(!t3_code_busy(&db));
+        assert!(!shm.exists(), "t3_code_busy must not open SQLite or recreate -shm when -shm is absent");
+    }
+
+    #[test]
+    fn t3_probe_caches_unchanged_wal_and_rechecks_after_interval() {
+        let dir = TempDir::new("probe_cache");
+        let db = dir.0.join("statev2.sqlite");
+        let shm = shm_path_for(&db);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE orchestration_v2_projection_runs (
+                 run_id TEXT PRIMARY KEY,
+                 status TEXT NOT NULL,
+                 requested_at TEXT NOT NULL,
+                 completed_at TEXT
+             );
+             CREATE TABLE orchestration_v2_projection_subagents (
+                 subagent_id TEXT PRIMARY KEY,
+                 status TEXT NOT NULL,
+                 started_at TEXT NOT NULL,
+                 completed_at TEXT
+             );
+             CREATE TABLE workflow_runs (
+                 run_id TEXT PRIMARY KEY,
+                 status TEXT NOT NULL,
+                 started_at TEXT NOT NULL,
+                 ended_at TEXT
+             );",
+        )
+        .unwrap();
+        let fresh = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs (run_id, status, requested_at, completed_at) VALUES (?1, ?2, \
+             ?3, NULL)",
+            ["r1", "running", &fresh],
+        )
+        .unwrap();
+        assert!(shm.is_file());
+
+        let mut probe = T3Probe::new(Some(db.clone()));
+        let t0 = Instant::now();
+        assert!(probe.is_busy(t0));
+        let queried_at = probe.last_query.expect("first call should query SQLite");
+
+        // Unchanged stamp within safety recheck window returns cached value without re-querying.
+        let t1 = t0 + Duration::from_millis(500);
+        assert!(probe.is_busy(t1));
+        assert_eq!(probe.last_query, Some(queried_at));
+
+        // Advancing past SQLITE_SAFETY_RECHECK triggers a fresh query.
+        let t2 = t0 + SQLITE_SAFETY_RECHECK + Duration::from_millis(10);
+        assert!(probe.is_busy(t2));
+        assert_eq!(probe.last_query, Some(t2));
+
+        // Completing the run updates WAL metadata and clears busy state on next check.
+        conn.execute("UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ?1", [&fresh])
+            .unwrap();
+        let t3 = t2 + Duration::from_millis(100);
+        assert!(!probe.is_busy(t3));
+        assert_eq!(probe.last_query, Some(t3));
     }
 }
