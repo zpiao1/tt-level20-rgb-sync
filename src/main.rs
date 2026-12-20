@@ -48,11 +48,21 @@ use source::Source;
 const SINGLE_INSTANCE_PORT: u16 = 49731;
 
 const FRAME_TICK: Duration = Duration::from_micros(16_667); // 60 fps while fading or pulsing
-const SHIMMER_FRAME_MIN: Duration = Duration::from_millis(33); // <= 30 fps full-keyboard HID write budget
+const SHIMMER_FRAME_MIN: Duration = Duration::from_millis(55); // ~18 fps cap for sustained whole-board shimmer
+const SHIMMER_IDLE_GAP: Duration = Duration::from_millis(15); // guaranteed quiet gap between shimmer frames
 const RECHECK_WITH_WATCHER: Duration = Duration::from_secs(60); // safety re-check when notifications work
 const RECHECK_WITHOUT: Duration = Duration::from_secs(2); // poll interval if notifications are unavailable
 const LEVEL_EPSILON: f64 = 0.02; // smallest brightness change worth a USB write
 const RECONNECT_EVERY: Duration = Duration::from_secs(2);
+const RECONNECT_AFTER_WRITE_ERR: Duration = Duration::from_millis(500);
+
+fn frame_sleep_duration(elapsed: Duration, shimmer_animating: bool) -> Duration {
+    if shimmer_animating {
+        SHIMMER_FRAME_MIN.saturating_sub(elapsed).max(SHIMMER_IDLE_GAP)
+    } else {
+        FRAME_TICK.saturating_sub(elapsed)
+    }
+}
 
 const USAGE: &str = "usage: tt-keyboard-sync [--source accent|wallpaper] [--reactive] [--activity] [--boost F] \
                      [--decay S] [--fade S] [--interval S] [--once] [--log FILE]\n       tt-keyboard-sync --busy \
@@ -231,6 +241,10 @@ impl Keyboard {
         self.kb.is_some()
     }
 
+    fn time_until_retry(&self) -> Duration {
+        self.next_attempt.saturating_duration_since(Instant::now()).max(Duration::from_millis(50))
+    }
+
     fn connect(&mut self) -> Result<(), String> {
         let api = match &mut self.api {
             Some(api) => api,
@@ -242,8 +256,9 @@ impl Keyboard {
         Ok(())
     }
 
-    /// Paint `frame`, connecting first if needed. False if nothing was shown.
-    fn show(&mut self, frame: &Frame, log: &mut Log) -> bool {
+    /// Paint the frame returned by `build_frame`, connecting first if needed.
+    /// Skips `build_frame` when disconnected and still in retry cooldown.
+    fn show_with<F: FnOnce() -> Frame>(&mut self, build_frame: F, log: &mut Log) -> bool {
         if self.kb.is_none() {
             if Instant::now() < self.next_attempt {
                 return false;
@@ -260,10 +275,18 @@ impl Keyboard {
                 }
                 Err(e) => {
                     if !self.failing {
-                        log.line(&format!(
-                            "  cannot open keyboard ({e}); retrying every {}s",
-                            RECONNECT_EVERY.as_secs()
-                        ));
+                        if e.contains("0x000003E5") {
+                            log.line(&format!(
+                                "  cannot open keyboard ({e}); retrying every {}s (firmware may be wedged - replug or \
+                                 pnputil /restart-device)",
+                                RECONNECT_EVERY.as_secs()
+                            ));
+                        } else {
+                            log.line(&format!(
+                                "  cannot open keyboard ({e}); retrying every {}s",
+                                RECONNECT_EVERY.as_secs()
+                            ));
+                        }
                         self.failing = true;
                     }
                     return false;
@@ -272,11 +295,12 @@ impl Keyboard {
         }
         // A fresh connection has an all-black shadow state, so this repaints
         // every LED; afterwards only changed reports are resent.
-        match self.kb.as_mut().map(|kb| kb.set_leds(frame)) {
+        let frame = build_frame();
+        match self.kb.as_mut().map(|kb| kb.set_leds(&frame)) {
             Some(Ok(())) => true,
             Some(Err(e)) => {
                 log.line(&format!("  write failed ({e}); reconnecting"));
-                (self.kb, self.next_attempt) = (None, Instant::now());
+                (self.kb, self.next_attempt) = (None, Instant::now() + RECONNECT_AFTER_WRITE_ERR);
                 false
             }
             None => false,
@@ -353,7 +377,7 @@ fn run(args: &Args) -> i32 {
     let mut shown = normalize_for_leds(raw);
     let mut energy_shown = EnergyPalette::from_source(raw);
     let mut keyboard = Keyboard::new();
-    let painted = keyboard.show(&layout.frame_for(shown, 0.0, 0.0), &mut log);
+    let painted = keyboard.show_with(|| layout.frame_for(shown, 0.0, 0.0), &mut log);
     log.line(&format!("{} {} -> {}", source.name(), hexcolor(raw), describe(shown)));
     if args.once {
         return if painted { 0 } else { 1 };
@@ -460,24 +484,23 @@ fn run(args: &Args) -> i32 {
         shimmer_was_active = shimmer_presence > 0.0;
 
         // Always the whole frame; set_leds only resends the reports whose LEDs
-        // changed. While disconnected, this also retries the connection.
+        // changed. While disconnected, this also retries the connection without
+        // computing unused shimmer frames during cooldown.
         if (base_moved || pulse_moved || shimmer_active || !keyboard.connected())
-            && keyboard.show(
-                &layout.frame_for_shimmer(shown, level, args.boost, &energy_shown, shimmer_presence, shimmer_phase),
+            && keyboard.show_with(
+                || layout.frame_for_shimmer(shown, level, args.boost, &energy_shown, shimmer_presence, shimmer_phase),
                 &mut log,
             )
         {
             last_level = level;
         }
 
-        if fade.is_some() || level > 0.0 || shimmer.is_animating() {
-            // Keep USB write cadence <= 30 fps when repainting the whole keyboard during shimmer.
-            let budget = if shimmer.is_animating() { SHIMMER_FRAME_MIN } else { FRAME_TICK };
-            std::thread::sleep(budget.saturating_sub(frame_start.elapsed()));
-        } else if keyboard.connected() {
-            pending = rx.recv().ok(); // at rest: block until woken
+        if !keyboard.connected() {
+            pending = rx.recv_timeout(keyboard.time_until_retry()).ok();
+        } else if fade.is_some() || level > 0.0 || shimmer.is_animating() {
+            std::thread::sleep(frame_sleep_duration(frame_start.elapsed(), shimmer.is_animating()));
         } else {
-            pending = rx.recv_timeout(RECONNECT_EVERY).ok(); // wake to retry the connection
+            pending = rx.recv().ok(); // at rest: block until woken
         }
     }
 }
@@ -508,5 +531,16 @@ mod tests {
 
         assert!(parse_args_from(["--pid".into(), "123".into()]).is_err());
         assert!(parse_args_from(["--busy".into(), "bogus".into(), "x".into()]).is_err());
+    }
+
+    #[test]
+    fn frame_sleep_enforces_idle_gap_during_shimmer() {
+        assert_eq!(frame_sleep_duration(Duration::from_millis(38), true), Duration::from_millis(17));
+        assert_eq!(frame_sleep_duration(Duration::from_millis(50), true), SHIMMER_IDLE_GAP);
+        assert_eq!(frame_sleep_duration(Duration::from_millis(80), true), SHIMMER_IDLE_GAP);
+
+        assert_eq!(frame_sleep_duration(Duration::from_millis(5), false), FRAME_TICK - Duration::from_millis(5));
+        assert_eq!(frame_sleep_duration(FRAME_TICK, false), Duration::ZERO);
+        assert_eq!(frame_sleep_duration(Duration::from_millis(40), false), Duration::ZERO);
     }
 }

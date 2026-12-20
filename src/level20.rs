@@ -48,13 +48,15 @@ impl Hid {
     }
 }
 
-/// After each report: pause, then wait for the device's ack - exactly the
-/// SignalRGB plugin's sequence. The keyboard acks within ~1 ms (3 ms worst
-/// seen), but the pause is not redundant: without it (2026-10-10) the
-/// firmware hung after ~5 minutes of normal use - writes timed out until the
-/// USB device was reset. Keep both.
-const SETTLE_AFTER_WRITE: Duration = Duration::from_millis(2);
+/// After each report: wait for the device's ack (30 ms timeout), then pause
+/// 2 ms (or back off 20 ms if the ack timed out). The keyboard acks within
+/// ~1 ms (3 ms worst seen). Sleeping *before* `read_timeout` let 2-3 ms acks
+/// finish after the sleep and fire the next write 0 ms after the ack,
+/// reproducing the ack-wait-only pacing that wedged the MCU during sustained
+/// Energy shimmer (2026-10-10, 2026-12-11, 2026-12-13, 2026-12-20).
+const SETTLE_AFTER_ACK: Duration = Duration::from_millis(2);
 const ACK_TIMEOUT_MS: i32 = 30;
+const MISSED_ACK_BACKOFF: Duration = Duration::from_millis(20);
 
 impl Transport for Hid {
     fn send(&mut self, report: &[u8; 65]) -> Result<(), String> {
@@ -63,8 +65,8 @@ impl Transport for Hid {
         // from an earlier session - so the wait below matches *this* report.
         while self.0.read_timeout(&mut buf, 0).map_err(|e| e.to_string())? > 0 {}
         self.0.write(report).map_err(|e| e.to_string())?;
-        std::thread::sleep(SETTLE_AFTER_WRITE);
-        self.0.read_timeout(&mut buf, ACK_TIMEOUT_MS).map_err(|e| e.to_string())?;
+        let acked = self.0.read_timeout(&mut buf, ACK_TIMEOUT_MS).map_err(|e| e.to_string())? > 0;
+        std::thread::sleep(if acked { SETTLE_AFTER_ACK } else { MISSED_ACK_BACKOFF });
         Ok(())
     }
 }
